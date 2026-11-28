@@ -3452,6 +3452,71 @@ class CsrfTokenExtractionTestCase(unittest.TestCase):
         self.assertEqual(token, "json-token")
 
 
+class CsrfBeforeRequestSessionShapeTestCase(unittest.TestCase):
+    """``_csrf_before_request`` must tolerate a non-string stored
+    ``_csrf_token`` without 500'ing.
+
+    ``_get_or_create_csrf_token`` only ever writes a string, so in normal
+    operation ``session[CSRF_SESSION_KEY]`` IS a string. But a legacy
+    session issued by a different build — or a hand-written test harness
+    that bypassed the writer — can carry a truthy non-string value under
+    this key. ``not expected`` only catches falsy shapes; a truthy
+    non-string sails past it and ``secrets.compare_digest`` then raises
+    TypeError, propagating through this ``before_request`` hook into the
+    global crash handler's empty 503. The guard must fall through to the
+    clean "CSRF token missing or invalid" 400 instead.
+    """
+
+    def _build_app(self):
+        from flask import Flask
+
+        from somewheria_app.services.security import _csrf_before_request
+
+        app = Flask(__name__)
+        app.secret_key = "test"
+        app.before_request(_csrf_before_request)
+
+        @app.post("/sink")
+        def _sink():  # pragma: no cover - never reached while CSRF rejects
+            return "ok"
+
+        return app
+
+    def test_non_string_session_token_rejected_cleanly(self):
+        # Every one of these would raise TypeError inside
+        # ``secrets.compare_digest`` without the isinstance guard, taking
+        # the request down the empty-503 crash path. With the guard, the
+        # request should get a 400 "CSRF token missing or invalid." the
+        # same way a missing-token request would.
+        for bogus in (42, 3.14, True, ["a", "b"], {"nested": "x"}, b"bytes"):
+            app = self._build_app()
+            client = app.test_client()
+            with client.session_transaction() as sess:
+                sess["_csrf_token"] = bogus
+            response = client.post(
+                "/sink",
+                headers={"X-CSRF-Token": "irrelevant-submitted-value"},
+            )
+            self.assertEqual(
+                response.status_code, 400,
+                f"non-string session token {bogus!r} should 400, got {response.status_code}",
+            )
+
+    def test_string_session_token_still_accepted(self):
+        # Regression guard: the isinstance coercion must not break the
+        # normal happy path where the stored value IS a string and matches
+        # the submitted one.
+        app = self._build_app()
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["_csrf_token"] = "valid-stored-token"
+        response = client.post(
+            "/sink",
+            headers={"X-CSRF-Token": "valid-stored-token"},
+        )
+        self.assertEqual(response.status_code, 200)
+
+
 class TourUrlSanitizationTestCase(unittest.TestCase):
     def test_blank_property_includes_tour_url(self):
         from somewheria_app.services.properties import BLANK_PROPERTY
