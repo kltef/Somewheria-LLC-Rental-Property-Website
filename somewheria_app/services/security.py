@@ -64,7 +64,27 @@ def _csrf_before_request() -> None:
     endpoint = request.endpoint or ""
     if endpoint in CSRF_EXEMPT_ENDPOINTS:
         return
+    # Isinstance-guard the stored value. ``_get_or_create_csrf_token`` only
+    # ever writes a ``secrets.token_urlsafe(32)`` string, so in normal
+    # operation this is a no-op — but a legacy session issued by a different
+    # build (or a hand-written test harness that bypassed the write path) can
+    # still carry a truthy non-string value (an int, a list, a dict) under
+    # this key. The ``not expected`` short-circuit only catches FALSY shapes;
+    # a truthy non-string sails past it, and ``secrets.compare_digest`` then
+    # raises ``TypeError`` because its first argument must be ``str`` /
+    # ``bytes``. That TypeError propagates through ``_csrf_before_request``
+    # — a ``before_request`` hook that fires on EVERY non-safe method —
+    # into the global crash handler's empty 503, so every POST / PUT /
+    # DELETE across the whole site 503s (plus an admin crash email per
+    # (ExceptionType, path) fingerprint) until the user clears cookies.
+    # Coerce non-strings to ``""`` so the check falls through to the clean
+    # "CSRF token missing or invalid" 400 the same way an actually-missing
+    # token does. Mirrors the isinstance guards PRs #173 / #179 applied at
+    # the ``session["user"]`` call sites, and the one ``_extract_submitted_token``
+    # itself already applies on the JSON body side.
     expected = session.get(CSRF_SESSION_KEY, "")
+    if not isinstance(expected, str):
+        expected = ""
     submitted = _extract_submitted_token()
     if not expected or not submitted or not secrets.compare_digest(expected, submitted):
         abort(400, description="CSRF token missing or invalid.")
