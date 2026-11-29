@@ -1150,5 +1150,99 @@ class AtomicTestCase(SqlStorageBaseTestCase):
         )
 
 
+class _ProxyConn:
+    """Pass-through wrapper so tests can intercept ``conn.execute(sql)``
+    calls without touching the real ``sqlite3.Connection`` C object (whose
+    attributes are read-only). Routed through ``__getattr__`` so everything
+    the ``db.transaction()`` context manager touches other than ``execute``
+    — notably ``close`` — reaches the underlying connection unchanged."""
+
+    def __init__(self, inner, raise_on):
+        self._inner = inner
+        self._raise_on = raise_on
+
+    def execute(self, sql, *a, **kw):
+        exc = self._raise_on.get(sql)
+        if exc is not None:
+            raise exc
+        return self._inner.execute(sql, *a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class TransactionRollbackTestCase(SqlStorageBaseTestCase):
+    """``Database.transaction()`` must preserve the original exception.
+
+    The context manager runs ``conn.execute("ROLLBACK")`` on any error inside
+    the ``with`` block. If that ROLLBACK itself raises — which happens when
+    ``BEGIN`` never ran, the connection was closed by a lower-level error,
+    or the DB file went away mid-transaction — the pre-fix shape let the
+    rollback exception replace the original one. The log entry on every
+    ``SqlStorageService`` write (``Failed to set user_role for X in sqlite:
+    cannot rollback - no transaction is active``) then described the
+    cleanup failure instead of the real disk / lock / I/O error that
+    actually broke the transaction.
+    """
+
+    def test_rollback_failure_does_not_mask_original(self):
+        # The yielded conn is a proxy whose ``execute("ROLLBACK")`` raises
+        # a sentinel _RollbackBoom. The body raises a different sentinel
+        # _Original. Only _Original must escape the context manager —
+        # otherwise the caller's log entry describes the cleanup failure
+        # instead of the real transaction error.
+        class _Original(Exception):
+            pass
+
+        class _RollbackBoom(Exception):
+            pass
+
+        from unittest import mock
+
+        real_connect = self.storage.db._connect
+
+        def _patched_connect():
+            inner = real_connect()
+            return _ProxyConn(inner, {"ROLLBACK": _RollbackBoom("rollback failed")})
+
+        with mock.patch.object(self.storage.db, "_connect", side_effect=_patched_connect):
+            with self.assertRaises(_Original):
+                with self.storage.db.transaction() as _conn:
+                    raise _Original("real failure")
+
+    def test_rollback_failure_is_swallowed_in_sql_write_path(self):
+        # The SqlStorageService write methods catch Exception around their
+        # ``with db.transaction() as conn:`` block and log + return False
+        # (surfaced-save-failure contract from PRs #201/#209). When a
+        # user's write raises AND the rollback also raises, the outer
+        # catch must still fire — i.e. the rollback's own exception does
+        # not slip past the inner guard and become a second, uncaught
+        # error that 503s the admin route via the crash handler.
+        from unittest import mock
+
+        real_connect = self.storage.db._connect
+
+        def _patched_connect():
+            inner = real_connect()
+            return _ProxyConn(
+                inner,
+                {
+                    # Primary failure inside the write body.
+                    "INSERT OR REPLACE INTO user_roles(email, role) VALUES (?, ?)":
+                        RuntimeError("primary failure"),
+                    # Secondary rollback failure.
+                    "ROLLBACK": RuntimeError("secondary rollback failure"),
+                },
+            )
+
+        with mock.patch.object(self.storage.db, "_connect", side_effect=_patched_connect):
+            # Must return False rather than propagate the rollback error —
+            # callers (admin routes) render a visible retry prompt on a
+            # False return, and would 503 the page on any raise here.
+            self.assertFalse(
+                self.storage.set_user_role("victim@example.com", "admin")
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

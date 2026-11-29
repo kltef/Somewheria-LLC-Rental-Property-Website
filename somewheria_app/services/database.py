@@ -119,7 +119,29 @@ class Database:
                 yield conn
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                # Suppress a secondary error from the rollback itself so the
+                # original exception — the one that carries the real failure
+                # — is what the caller (and the surrounding
+                # ``except Exception as exc`` + ``self.logger.error`` guards
+                # on every ``SqlStorageService`` write method) actually sees.
+                # Realistic cases where the rollback would raise: ``BEGIN``
+                # itself failed so there's no active transaction to roll
+                # back (``OperationalError: cannot rollback - no transaction
+                # is active``), the connection was closed by a lower-level
+                # error inside the ``yield`` body, or the DB file went away
+                # mid-transaction (``ProgrammingError`` / ``OperationalError:
+                # disk I/O error``). Without this guard the rollback
+                # exception replaces the original and the log entry says
+                # "cannot rollback - no transaction is active" instead of
+                # the disk / lock / I/O error that actually failed the
+                # transaction — exactly the kind of log-level lie the
+                # surfaced-save-failure PRs (#201, #202, #203, #206, #209,
+                # #211, #213, #215, #216) added bool returns to prevent at
+                # the storage boundary.
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
                 raise
             finally:
                 conn.close()
