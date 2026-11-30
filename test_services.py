@@ -3516,6 +3516,63 @@ class CsrfBeforeRequestSessionShapeTestCase(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def test_non_ascii_submitted_token_rejected_cleanly(self):
+        # ``secrets.compare_digest`` on two ``str`` arguments raises
+        # ``TypeError: comparing strings with non-ASCII characters is not
+        # supported`` when either operand contains a non-ASCII codepoint.
+        # The stored CSRF token is always ASCII (``secrets.token_urlsafe``),
+        # but ``submitted`` comes from a client-controlled header/form/JSON
+        # value — and Flask lets a non-ASCII value flow past the
+        # ``isinstance(str)`` check in ``_extract_submitted_token`` just fine.
+        # Without a bytes-based comparison the TypeError propagates out of
+        # ``_csrf_before_request`` and 500s every mutating request a
+        # malformed client makes; the fix compares bytes and falls through
+        # to the clean 400 instead.
+        for bogus in (
+            "ñó-not-ascii",
+            "привет",
+            "Ã±bc",
+            "token-\x80-latin1",
+        ):
+            app = self._build_app()
+            client = app.test_client()
+            with client.session_transaction() as sess:
+                sess["_csrf_token"] = "valid-stored-token"
+            response = client.post("/sink", headers={"X-CSRF-Token": bogus})
+            self.assertEqual(
+                response.status_code, 400,
+                f"non-ASCII submitted token {bogus!r} should 400, got {response.status_code}",
+            )
+
+    def test_non_ascii_submitted_token_in_form_rejected_cleanly(self):
+        # Same guard, exercised via the form-field extractor path. A form
+        # POST with a non-ASCII ``_csrf_token`` field was the second way
+        # an attacker could trip the ``compare_digest`` TypeError on a
+        # mutating request.
+        app = self._build_app()
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["_csrf_token"] = "valid-stored-token"
+        response = client.post(
+            "/sink",
+            data={"_csrf_token": "ñó-not-ascii"},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_non_ascii_submitted_token_in_json_rejected_cleanly(self):
+        # Same guard, exercised via the JSON body extractor path. A JSON
+        # POST with a non-ASCII ``_csrf_token`` value was the third way
+        # an attacker could trip the ``compare_digest`` TypeError.
+        app = self._build_app()
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["_csrf_token"] = "valid-stored-token"
+        response = client.post(
+            "/sink",
+            json={"_csrf_token": "ñó-not-ascii"},
+        )
+        self.assertEqual(response.status_code, 400)
+
 
 class TourUrlSanitizationTestCase(unittest.TestCase):
     def test_blank_property_includes_tour_url(self):

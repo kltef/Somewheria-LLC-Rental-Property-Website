@@ -86,7 +86,29 @@ def _csrf_before_request() -> None:
     if not isinstance(expected, str):
         expected = ""
     submitted = _extract_submitted_token()
-    if not expected or not submitted or not secrets.compare_digest(expected, submitted):
+    # Compare as bytes, not strings: ``secrets.compare_digest`` raises
+    # ``TypeError: comparing strings with non-ASCII characters is not
+    # supported`` when either operand contains a non-ASCII codepoint. The
+    # session-side ``expected`` is a ``secrets.token_urlsafe(32)`` output
+    # and therefore always ASCII, but ``submitted`` comes from client-
+    # controlled input — an ``X-CSRF-Token`` header, a form field, or a
+    # JSON body — any of which can legitimately deliver a Latin-1 / UTF-8
+    # codepoint past the ``isinstance(str)`` checks in
+    # ``_extract_submitted_token``. A bare non-ASCII character in the
+    # submitted token would then raise ``TypeError`` here, propagate out
+    # of this ``before_request`` hook (which fires on EVERY non-safe
+    # method), and land in the global crash handler's empty 503 — the
+    # exact "every POST 503s" failure mode the isinstance guard above was
+    # added to prevent for the stored side. ``.encode("utf-8")`` lossless-
+    # roundtrips every Python string to ``bytes`` and ``compare_digest``
+    # on bytes-like objects has no ASCII restriction, so the same submitted
+    # value now falls through to the clean "CSRF token missing or invalid"
+    # 400 the function was designed to return.
+    if (
+        not expected
+        or not submitted
+        or not secrets.compare_digest(expected.encode("utf-8"), submitted.encode("utf-8"))
+    ):
         abort(400, description="CSRF token missing or invalid.")
 
 
