@@ -82,7 +82,27 @@ def jira_webhook():
     # 401 covers both "we never configured a secret" and "wrong secret".
     # We never want this endpoint to be open if the operator forgot to set
     # JIRA_WEBHOOK_SECRET — fail closed.
-    if not expected or not submitted or not secrets.compare_digest(expected, submitted):
+    #
+    # Compare as bytes, not strings: ``secrets.compare_digest`` raises
+    # ``TypeError: comparing strings with non-ASCII characters is not
+    # supported`` when either operand contains a non-ASCII codepoint. The
+    # ``submitted`` header value is attacker-controlled on this endpoint
+    # (the whole point of the secret check is to gate an unauthenticated
+    # external caller), and any client that sets ``X-JIRA-Webhook-Secret``
+    # to a Latin-1 / UTF-8 byte (whether by mistake or by probing) would
+    # otherwise raise ``TypeError`` here, propagate up through
+    # ``jira_webhook`` into the global crash handler's empty 503 — same
+    # "fail open from a fail-closed path" we closed in
+    # ``services.security._csrf_before_request``. ``.encode("utf-8")``
+    # lossless-roundtrips every Python string to ``bytes`` and
+    # ``compare_digest`` on bytes-like objects has no ASCII restriction,
+    # so the same submitted value now falls through to the intended
+    # 401 "unauthorized" response.
+    if (
+        not expected
+        or not submitted
+        or not secrets.compare_digest(expected.encode("utf-8"), submitted.encode("utf-8"))
+    ):
         _logger.warning("Rejected JIRA webhook: bad or missing secret")
         return jsonify({"error": "unauthorized"}), 401
 

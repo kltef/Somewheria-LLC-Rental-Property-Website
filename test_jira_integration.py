@@ -432,6 +432,31 @@ class JiraWebhookRouteTestCase(unittest.TestCase):
             still = self.services.tickets.get_ticket(self.ticket["id"])
         self.assertEqual(still["status"], "open")
 
+    def test_non_ascii_submitted_secret_rejected_cleanly(self):
+        # ``secrets.compare_digest`` on two ``str`` arguments raises
+        # ``TypeError: comparing strings with non-ASCII characters is not
+        # supported`` when either operand contains a non-ASCII codepoint.
+        # The webhook secret comparison used to pass the raw strings
+        # straight through, so an unauthenticated caller who set
+        # ``X-JIRA-Webhook-Secret`` to a non-ASCII value triggered a
+        # TypeError inside the ``before_request`` CSRF hook / webhook
+        # handler and 500'd the request — an "every bad request 500s"
+        # failure mode on an endpoint that is explicitly supposed to
+        # fail CLOSED with 401. Comparing bytes avoids the TypeError and
+        # keeps the response at 401.
+        for bogus in ("ñó-not-ascii", "Ã±bc", "secret-\x80-latin1"):
+            resp = self.client.post(
+                "/webhooks/jira",
+                data=json.dumps({"issue": {"key": "STUB-1",
+                                            "fields": {"status": {"name": "Done"}}}}),
+                content_type="application/json",
+                headers={"X-JIRA-Webhook-Secret": bogus},
+            )
+            self.assertEqual(
+                resp.status_code, 401,
+                f"non-ASCII submitted secret {bogus!r} should 401, got {resp.status_code}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
