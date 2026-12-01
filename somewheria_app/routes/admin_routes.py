@@ -1163,38 +1163,45 @@ def admin_contracts():
                     # Hold the storage lock across load+modify+save so a
                     # delete racing another admin's add (or delete) on the
                     # same renter can't drop one side's write. The PDF
-                    # unlink and the JSON save run together so the file and
-                    # the metadata stay in sync.
+                    # unlink is deferred until AFTER the metadata save
+                    # commits so a silent save failure can't orphan a
+                    # still-listed contract row whose PDF link now 404s.
                     with services.storage.atomic():
                         contracts_data = services.storage.get_renter_contracts()
                         if renter_email in contracts_data and 0 <= contract_idx < len(contracts_data[renter_email]):
                             removed = contracts_data[renter_email][contract_idx]
-                            # Best-effort delete of the on-disk PDF. Validate
-                            # the filename the same way the download path
-                            # does so a tampered ``pdf_filename`` can't
-                            # unlink an arbitrary file outside the upload
-                            # directory.
+                            # Resolve the on-disk PDF path up front so a
+                            # tampered ``pdf_filename`` can't later unlink
+                            # an arbitrary file outside the upload
+                            # directory. The unlink itself runs only when
+                            # the metadata save succeeds — see below.
                             pdf_filename = removed.get("pdf_filename") or ""
                             safe_pdf_path = _safe_contract_pdf_path(services, pdf_filename)
-                            if safe_pdf_path is not None:
-                                try:
-                                    services.storage.delete_file(safe_pdf_path)
-                                except Exception:
-                                    pass
                             del contracts_data[renter_email][contract_idx]
                             if not contracts_data[renter_email]:
                                 del contracts_data[renter_email]
-                            # Surface a silent save failure instead of
-                            # pretending the delete worked. The PDF has
-                            # already been unlinked above (best-effort),
-                            # so a false success would leave the admin
-                            # dashboard still listing the row with its
-                            # PDF link now 404'ing — strictly worse than
-                            # telling them to retry.
                             saved = services.storage.save_renter_contracts(contracts_data)
                             if saved:
+                                # Metadata is durably removed; it's now
+                                # safe to unlink the on-disk PDF. Running
+                                # the unlink BEFORE the save (the pre-fix
+                                # order) risked leaving the admin dashboard
+                                # listing a row whose PDF link 404'd when
+                                # the save then failed — the exact lie the
+                                # ``save_renter_contracts`` bool contract
+                                # exists to surface, undone by a side
+                                # effect sequenced in the wrong order.
+                                if safe_pdf_path is not None:
+                                    try:
+                                        services.storage.delete_file(safe_pdf_path)
+                                    except Exception:
+                                        pass
                                 success = f"Contract removed for {renter_email}."
                             else:
+                                # Save never reached disk. Leave the PDF
+                                # alone so the still-listed contract's
+                                # download link keeps working while the
+                                # admin retries.
                                 error = "Could not remove contract. Please try again."
                         else:
                             error = "Contract not found."
