@@ -2244,10 +2244,14 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertTrue(orphan_path.name.endswith(".pdf"))
 
     def test_admin_contracts_delete_surfaces_save_failure(self):
-        # Delete flows unlink the on-disk PDF (best-effort) before saving the
-        # updated ``renter_contracts`` map, so a silent save failure would
-        # otherwise leave the admin dashboard still listing a row whose PDF
-        # link now 404s. Surface the failure so the admin retries.
+        # Delete flows depend on the ``save_renter_contracts`` bool to
+        # surface a silent write failure. Without the check the admin
+        # dashboard would render "Contract removed" for a metadata save
+        # that never reached disk — on the next page load the row is
+        # still listed and the admin assumes success. See
+        # ``test_admin_contracts_delete_keeps_pdf_when_save_fails`` for
+        # the companion assertion that the on-disk PDF stays put so the
+        # still-listed row's download link keeps working.
         self.login_as("admin")
         existing = {
             "renter@example.com": [
@@ -2271,6 +2275,80 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(b"Contract removed for renter@example.com.", response.data)
         self.assertIn(b"Could not remove contract", response.data)
+
+    def test_admin_contracts_delete_keeps_pdf_when_save_fails(self):
+        # The on-disk PDF unlink must be gated on a successful metadata
+        # save. The pre-fix sequence (unlink first, save second) meant a
+        # disk-full / EACCES / fsync error left the admin dashboard
+        # listing the still-persisted contract row with a PDF link that
+        # 404'd — exactly the lie the ``save_renter_contracts`` bool
+        # contract (PR #203) exists to surface, re-opened by a side
+        # effect sequenced in the wrong order. Sibling fix on
+        # ``admin_contracts`` add (``test_admin_contracts_add_cleans_orphan_pdf_on_save_failure``)
+        # already enforces the opposite direction: a failed add must not
+        # leave the PDF behind.
+        self.login_as("admin")
+        existing = {
+            "renter@example.com": [
+                {"id": "c0", "property_name": "Maple House", "pdf_filename": "c0.pdf"}
+            ]
+        }
+        with patch.object(
+            self.services.storage, "get_renter_contracts", return_value=existing
+        ), patch.object(
+            self.services.storage, "save_renter_contracts", return_value=False
+        ), patch.object(
+            self.services.storage, "delete_file"
+        ) as delete_file_mock:
+            response = self.client.post(
+                "/admin/contracts",
+                data={
+                    "action": "delete",
+                    "renter_email": "renter@example.com",
+                    "contract_index": "0",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b"Contract removed for renter@example.com.", response.data)
+        self.assertIn(b"Could not remove contract", response.data)
+        # The contract row is still listed on disk, so its PDF must
+        # still exist for the download link to keep working.
+        delete_file_mock.assert_not_called()
+
+    def test_admin_contracts_delete_unlinks_pdf_after_successful_save(self):
+        # Companion to ``test_admin_contracts_delete_keeps_pdf_when_save_fails``:
+        # on the happy path the PDF IS unlinked, after the metadata save
+        # commits. Without this check the fix above could over-correct
+        # into "never unlink" and leak PDFs under ``private/contracts/``
+        # for every deleted contract.
+        self.login_as("admin")
+        existing = {
+            "renter@example.com": [
+                {"id": "c0", "property_name": "Maple House", "pdf_filename": "c0.pdf"}
+            ]
+        }
+        with patch.object(
+            self.services.storage, "get_renter_contracts", return_value=existing
+        ), patch.object(
+            self.services.storage, "save_renter_contracts", return_value=True
+        ), patch.object(
+            self.services.storage, "delete_file"
+        ) as delete_file_mock:
+            response = self.client.post(
+                "/admin/contracts",
+                data={
+                    "action": "delete",
+                    "renter_email": "renter@example.com",
+                    "contract_index": "0",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Contract removed for renter@example.com.", response.data)
+        delete_file_mock.assert_called_once()
+        unlinked = delete_file_mock.call_args.args[0]
+        self.assertEqual(unlinked.name, "c0.pdf")
 
     def test_admin_contracts_add_rejects_malformed_dates(self):
         # A hand-crafted POST (or a paste-error) with a non-ISO date must be
