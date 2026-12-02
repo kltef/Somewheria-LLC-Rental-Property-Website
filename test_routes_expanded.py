@@ -868,6 +868,43 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         add_pending_mock.assert_called_once()
         send_email_mock.assert_not_called()
 
+    def test_register_survives_non_numeric_timestamp_in_session(self):
+        # A corrupted session cookie (legacy build, test harness, or another
+        # route clobbering the key) can hand back a non-numeric value for
+        # register_form_ts. The too_fast arithmetic must not raise
+        # TypeError, which would propagate to the global 503 handler on an
+        # anonymous POST and burn the per-IP rate-limit budget. Exercise
+        # the live too_fast path with TESTING off, seeding a CSRF token so
+        # the normal pre-request guard doesn't 400 ahead of our target code.
+        with self.client.session_transaction() as sess:
+            sess["register_form_ts"] = "not-a-number"
+            sess["_csrf_token"] = "test-csrf"
+        self.app.config.update(TESTING=False)
+        try:
+            with patch.object(self.services.storage, "add_pending_registration") as add_mock, patch.object(
+                self.services.notifications, "send_email"
+            ) as send_email_mock:
+                response = self.client.post(
+                    "/register",
+                    data={
+                        "name": "Jamie",
+                        "email": "jamie@example.com",
+                        "reason": "Need access",
+                        "_csrf_token": "test-csrf",
+                    },
+                )
+        finally:
+            self.app.config.update(TESTING=True)
+
+        # Route renders normally (no 503 from a crashed subtraction). The
+        # corrupted timestamp is treated as "no prior GET", so the bot
+        # guard trips and no row is stored -- that's the intended silent
+        # drop, and the key point is the request didn't blow up.
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Request received", response.data)
+        add_mock.assert_not_called()
+        send_email_mock.assert_not_called()
+
     def test_admin_registrations_page_loads_for_admin(self):
         self.login_as("admin")
         with patch.object(self.services.storage, "get_pending_registrations", return_value=[]):
