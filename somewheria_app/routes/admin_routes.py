@@ -682,6 +682,14 @@ def register():
         # prior GET (or one arriving inhumanly fast) is a bot. Skipped under
         # TESTING so the route tests can POST directly.
         rendered_at = session.get("register_form_ts")
+        # A corrupted or legacy session cookie can hand back a non-numeric
+        # truthy value (string, list, dict) for this key; treat it as "no
+        # timestamp" so the subtraction below can't raise TypeError and
+        # trip the global 503 handler on an anonymous POST. bool is an int
+        # subclass, but a True surviving as 1.0 s would wrongly trip the
+        # bot filter, so exclude it explicitly.
+        if not isinstance(rendered_at, (int, float)) or isinstance(rendered_at, bool):
+            rendered_at = None
         too_fast = (
             rendered_at is None or time.time() - rendered_at < _MIN_REGISTER_SECONDS
         ) and not current_app.config.get("TESTING")
