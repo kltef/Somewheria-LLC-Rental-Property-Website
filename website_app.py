@@ -21,6 +21,31 @@ def print_check_file(path, purpose) -> None:
     app.extensions["somewheria_services"].appointments.print_check_file(path, purpose)
 
 
+def warm_property_cache(services) -> bool:
+    """Prime the property cache for the dev server, swallowing upstream errors.
+
+    ``refresh_cache`` raises ``UpstreamUnavailable`` (and other requests errors)
+    when the AWS property API is unreachable. The dev server's ``__main__``
+    block had no guard, so a brief upstream blip at startup crashed the process
+    before ``app.run`` could bind — an admin bringing the site up during an
+    AWS incident had to disable warm-up and retry. Match the route-handler
+    fallback (``for_rent`` / ``for_rent_json`` / ``sitemap`` all catch and
+    continue with the empty cache): log and proceed so the server still comes
+    up, and the next legitimate hit retries the refresh.
+
+    Returns True on a successful refresh, False when the refresh failed and
+    the empty-cache fallback was taken.
+    """
+    try:
+        services.properties.refresh_cache()
+        return True
+    except Exception as exc:
+        logger.warning(
+            "Property cache warm-up failed; starting with empty cache: %s", exc
+        )
+        return False
+
+
 def _prompt_choice(prompt: str, default: str, valid_choices: dict[str, str]) -> str:
     while True:
         answer = input(f"{prompt} [{default}]: ").strip().lower()
@@ -134,7 +159,7 @@ if __name__ == "__main__":
     )
     if startup_options["warm_cache"]:
         logger.info("Warming property cache before launch")
-        services.properties.refresh_cache()
+        warm_property_cache(services)
     start_cache_refresh_thread()
     if startup_options["show_startup_summary"]:
         logger.info(
