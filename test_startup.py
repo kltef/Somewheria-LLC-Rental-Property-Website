@@ -1,7 +1,8 @@
 import importlib
 import os
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 
 os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
@@ -81,6 +82,40 @@ class StartupPromptTestCase(unittest.TestCase):
             )
 
         self.assertEqual(choice, "quiet")
+
+
+class WarmPropertyCacheTestCase(unittest.TestCase):
+    def test_returns_true_on_successful_refresh(self):
+        properties = MagicMock()
+        services = SimpleNamespace(properties=properties)
+        self.assertTrue(website_app.warm_property_cache(services))
+        properties.refresh_cache.assert_called_once_with()
+
+    def test_returns_false_and_logs_when_refresh_raises(self):
+        from somewheria_app.services.properties import UpstreamUnavailable
+
+        properties = MagicMock()
+        properties.refresh_cache.side_effect = UpstreamUnavailable("upstream down")
+        services = SimpleNamespace(properties=properties)
+        with patch.object(website_app.logger, "warning") as mock_warning:
+            result = website_app.warm_property_cache(services)
+        # The dev server must still come up on a brief upstream blip; a crash
+        # here would have stopped ``app.run`` from binding, and an admin
+        # bringing the site up during an AWS incident would have had to
+        # disable warm-up and retry.
+        self.assertFalse(result)
+        mock_warning.assert_called_once()
+        self.assertIn(
+            "Property cache warm-up failed",
+            mock_warning.call_args.args[0],
+        )
+
+    def test_swallows_generic_exceptions_too(self):
+        properties = MagicMock()
+        properties.refresh_cache.side_effect = RuntimeError("something else")
+        services = SimpleNamespace(properties=properties)
+        with patch.object(website_app.logger, "warning"):
+            self.assertFalse(website_app.warm_property_cache(services))
 
 
 if __name__ == "__main__":
