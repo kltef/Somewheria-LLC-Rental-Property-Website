@@ -457,6 +457,51 @@ class JiraWebhookRouteTestCase(unittest.TestCase):
                 f"non-ASCII submitted secret {bogus!r} should 401, got {resp.status_code}",
             )
 
+    def test_unauthenticated_flood_is_rate_limited(self):
+        # The webhook is intentionally unauthenticated-by-session (gated by a
+        # shared secret header). Without a per-IP rate limit, an anonymous
+        # attacker could flood the endpoint at full speed — each miss parses
+        # up to ``MAX_CONTENT_LENGTH`` of JSON and writes a WARNING log line
+        # (CPU + disk pressure on a file whose only bound is the 500-entry
+        # display deque). Every other public POST already carries
+        # ``@rate_limit``; the webhook was the gap. 30/60 covers any realistic
+        # Atlassian retry burst — bursts above that from one IP get 429.
+        from somewheria_app.services import security as _security
+
+        # Clear accumulated hits so earlier tests in this class don't eat
+        # into our budget (the ``_limiter`` is a module-level singleton).
+        with _security._limiter._lock:
+            _security._limiter._hits.clear()
+
+        payload = json.dumps(
+            {"issue": {"key": "STUB-1", "fields": {"status": {"name": "Done"}}}}
+        )
+        # Fire exactly ``limit`` requests with the wrong secret — each should
+        # 401 (secret rejection), none should 429 yet.
+        for _ in range(30):
+            resp = self.client.post(
+                "/webhooks/jira",
+                data=payload,
+                content_type="application/json",
+                headers={"X-JIRA-Webhook-Secret": "wrong"},
+            )
+            self.assertEqual(resp.status_code, 401)
+        # The 31st POST from the same (endpoint, IP) in the window must be
+        # throttled before the secret check runs — i.e. 429 regardless of
+        # whether the attacker guesses the right header.
+        resp = self.client.post(
+            "/webhooks/jira",
+            data=payload,
+            content_type="application/json",
+            headers={"X-JIRA-Webhook-Secret": "shhh"},
+        )
+        self.assertEqual(resp.status_code, 429)
+
+        # Clean up so other tests using the same module-level limiter aren't
+        # affected by our burst.
+        with _security._limiter._lock:
+            _security._limiter._hits.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
