@@ -17,6 +17,7 @@ from flask import jsonify, request
 
 from ..services.console import get_console_logger
 from ..services.registry import get_services
+from ..services.security import rate_limit
 
 
 _logger = get_console_logger("webhooks")
@@ -74,6 +75,17 @@ def _extract_jira_key(payload: dict) -> str:
     return ""
 
 
+# Per-IP rate limit on the unauthenticated-by-session webhook endpoint.
+# The shared-secret check still fails closed on a wrong header, but each
+# miss parses up to MAX_CONTENT_LENGTH (16 MB) of JSON and writes a
+# WARNING log line — so a flood of secret-less POSTs from one source
+# turns into real CPU + disk pressure. Every other public POST
+# (``/for-rent-refresh.json``, ``/register``, ``/lead-capture``, ticket
+# submission) is wrapped the same way; this endpoint was the one gap.
+# 30/60 comfortably fits any realistic Atlassian retry burst for a single
+# subscription — JIRA sends one webhook per issue transition, and even a
+# runaway automation rule stays well under that cadence.
+@rate_limit(limit=30, window_seconds=60, methods=("POST",))
 def jira_webhook():
     services = get_services()
     expected = (services.config.jira_webhook_secret or "").strip()
