@@ -23,6 +23,33 @@ from ..services.security import rate_limit
 _logger = get_console_logger("webhooks")
 
 
+# Upper bound on the string values pulled out of a JIRA webhook payload.
+# Real JIRA issue keys are ``PROJECT-12345``-shaped (well under 50 chars)
+# and JIRA status names are short display labels ("In Progress", "Won't
+# Do", ...). A hostile or buggy caller that got past the shared-secret
+# check and per-IP rate limit (``X-JIRA-Webhook-Secret`` + 30/60s) could
+# still submit multi-megabyte values under ``issue.key`` /
+# ``issue.fields.status.name``; without a cap, those strings get:
+#
+#   * echoed back in the 404 "ticket not found" body and the 200
+#     ``ignored_status`` ack, amplifying every miss by the submitted
+#     payload size (at 30/min that's 30× the attacker's bandwidth per
+#     IP into the response);
+#   * logged to ``application.log`` via ``transition_local_ticket``'s
+#     "Ignoring unmapped JIRA status" INFO line — the log file is
+#     rotation-bounded at 10 MB × 4 backups (``services.console``), so
+#     a flood of 1-MB values can rotate every legitimate log entry off
+#     disk inside a single minute;
+#   * fed into ``TicketService.find_by_jira_key``'s linear scan, which
+#     does string equality against every ticket's stored ``jira_key``.
+#
+# 200 chars matches the ``_SUBJECT_MAX_LEN`` ceiling already applied to
+# email subjects built from user input in ``services.notifications``
+# — plenty of headroom for every realistic JIRA value while bounding
+# the worst case.
+_MAX_FIELD_LEN = 200
+
+
 def _extract_jira_status(payload: dict) -> str:
     """Pull the new status name out of a JIRA webhook payload.
 
@@ -38,6 +65,9 @@ def _extract_jira_status(payload: dict) -> str:
     never-matching junk string and into the webhook's response as
     ``ignored_status``. Returning ``""`` instead lets the webhook fall
     through to the same "ignored" path without echoing the garbage back.
+
+    Values are truncated to ``_MAX_FIELD_LEN`` chars — see the constant's
+    comment for why.
     """
     if not isinstance(payload, dict):
         return ""
@@ -47,10 +77,11 @@ def _extract_jira_status(payload: dict) -> str:
     if isinstance(status, dict):
         name = status.get("name")
         if isinstance(name, str) and name:
-            return name
+            return name[:_MAX_FIELD_LEN]
     # Fallback for hand-rolled / test payloads.
-    if isinstance(payload.get("status"), str):
-        return payload["status"]
+    top_level = payload.get("status")
+    if isinstance(top_level, str):
+        return top_level[:_MAX_FIELD_LEN]
     return ""
 
 
@@ -62,6 +93,9 @@ def _extract_jira_key(payload: dict) -> str:
     malformed payload) can't be ``str(...)``-coerced into a junk key that
     ``find_by_jira_key``'s linear scan would then miss with a misleading
     404 whose ``jira_key`` echoes the Python repr back to the caller.
+
+    Values are truncated to ``_MAX_FIELD_LEN`` chars — see the constant's
+    comment for why.
     """
     if not isinstance(payload, dict):
         return ""
@@ -69,9 +103,10 @@ def _extract_jira_key(payload: dict) -> str:
     if isinstance(issue, dict):
         key = issue.get("key")
         if isinstance(key, str) and key:
-            return key
-    if isinstance(payload.get("key"), str):
-        return payload["key"]
+            return key[:_MAX_FIELD_LEN]
+    top_level = payload.get("key")
+    if isinstance(top_level, str):
+        return top_level[:_MAX_FIELD_LEN]
     return ""
 
 

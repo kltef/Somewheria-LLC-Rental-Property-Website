@@ -502,6 +502,85 @@ class JiraWebhookRouteTestCase(unittest.TestCase):
         with _security._limiter._lock:
             _security._limiter._hits.clear()
 
+    def test_oversized_jira_key_is_truncated_in_404_echo(self):
+        # Real JIRA issue keys are ``PROJECT-12345``-shaped (well under 50
+        # chars). A hostile or buggy payload past the shared-secret + rate
+        # limit gates used to flow an unbounded ``issue.key`` string
+        # straight into the 404 response body, so the attacker could
+        # amplify every miss by the payload size. The extractor now caps
+        # at 200 chars; the echoed ``jira_key`` must reflect that bound.
+        oversized = "X" * 5000
+        resp = self.client.post(
+            "/webhooks/jira",
+            data=json.dumps({"issue": {"key": oversized,
+                                        "fields": {"status": {"name": "Done"}}}}),
+            content_type="application/json",
+            headers={"X-JIRA-Webhook-Secret": "shhh"},
+        )
+        self.assertEqual(resp.status_code, 404)
+        body = resp.get_json()
+        self.assertEqual(len(body["jira_key"]), 200)
+        self.assertEqual(body["jira_key"], "X" * 200)
+
+    def test_oversized_jira_status_is_truncated_in_ignored_ack(self):
+        # Mirrors the key test above but for the status-name path. A
+        # multi-megabyte ``issue.fields.status.name`` otherwise rides
+        # into the 200 ``ignored_status`` ack AND into application.log
+        # via ``transition_local_ticket``'s "Ignoring unmapped JIRA
+        # status" INFO line — a rotation-bounded log file (10 MB × 4
+        # backups) that a single-minute 30-req burst could evict every
+        # legitimate entry from.
+        oversized_status = "Q" * 5000
+        resp = self.client.post(
+            "/webhooks/jira",
+            data=json.dumps({"issue": {"key": "STUB-1",
+                                        "fields": {"status": {"name": oversized_status}}}}),
+            content_type="application/json",
+            headers={"X-JIRA-Webhook-Secret": "shhh"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(len(body["ignored_status"]), 200)
+        self.assertEqual(body["ignored_status"], "Q" * 200)
+        # Ticket status must not have changed — truncated noise still
+        # doesn't map to a known status.
+        with self.app.app_context():
+            still = self.services.tickets.get_ticket(self.ticket["id"])
+        self.assertEqual(still["status"], "open")
+
+    def test_realistic_jira_key_and_status_pass_through_unchanged(self):
+        # Regression guard for the cap: a normal-sized MAINT-1 / "Done"
+        # payload must still round-trip untouched. The cap is only there
+        # to bound hostile inputs, not to alter legitimate ones.
+        resp = self.client.post(
+            "/webhooks/jira",
+            data=json.dumps({"issue": {"key": "STUB-1",
+                                        "fields": {"status": {"name": "Done"}}}}),
+            content_type="application/json",
+            headers={"X-JIRA-Webhook-Secret": "shhh"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["status"], "resolved")
+
+    def test_oversized_top_level_status_fallback_is_also_truncated(self):
+        # The hand-rolled fallback path (top-level ``status`` key, used by
+        # tests and automation rules) must cap just like the nested
+        # ``issue.fields.status.name`` path — otherwise it stays open as
+        # the easy bypass for the whole guard.
+        from somewheria_app.routes.webhook_routes import _extract_jira_status
+        result = _extract_jira_status({"status": "Z" * 5000})
+        self.assertEqual(len(result), 200)
+        self.assertEqual(result, "Z" * 200)
+
+    def test_oversized_top_level_key_fallback_is_also_truncated(self):
+        # Same as above for ``_extract_jira_key``'s top-level ``key``
+        # fallback path.
+        from somewheria_app.routes.webhook_routes import _extract_jira_key
+        result = _extract_jira_key({"key": "Y" * 5000})
+        self.assertEqual(len(result), 200)
+        self.assertEqual(result, "Y" * 200)
+
 
 if __name__ == "__main__":
     unittest.main()
