@@ -5037,48 +5037,69 @@ class TriggerBackgroundRefreshThreadStartFailureTestCase(unittest.TestCase):
         self.service = PropertyService(self.config, self.notifications)
 
     def test_flag_cleared_when_thread_start_raises(self):
-        with patch(
-            "somewheria_app.services.properties.threading.Thread"
-        ) as thread_cls:
-            thread_instance = MagicMock()
-            thread_instance.start.side_effect = RuntimeError("can't start new thread")
-            thread_cls.return_value = thread_instance
-            # The caller must NOT see the RuntimeError — the upstream
-            # mutation that triggered this has already succeeded, so a
-            # raise would render a misleading "save failed" to the admin.
-            self.service.trigger_background_refresh("admin@example.com")
+        # Pop the test-only ``DISABLE_BACKGROUND_THREADS`` hatch so this test
+        # exercises the real threading.Thread bootstrap path. With the hatch
+        # set, ``trigger_background_refresh`` runs ``_refresh_with_change_log``
+        # inline instead and never touches ``threading.Thread``. Mirrors
+        # ``TicketEnqueueThreadBootstrapTestCase``'s same env-pop pattern.
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            with patch(
+                "somewheria_app.services.properties.threading.Thread"
+            ) as thread_cls:
+                thread_instance = MagicMock()
+                thread_instance.start.side_effect = RuntimeError("can't start new thread")
+                thread_cls.return_value = thread_instance
+                # The caller must NOT see the RuntimeError — the upstream
+                # mutation that triggered this has already succeeded, so a
+                # raise would render a misleading "save failed" to the admin.
+                self.service.trigger_background_refresh("admin@example.com")
 
-        # The flag must be reset so the next trigger can take another shot.
-        self.assertFalse(self.service._background_refresh_active)
+            # The flag must be reset so the next trigger can take another shot.
+            self.assertFalse(self.service._background_refresh_active)
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
 
     def test_flag_cleared_when_thread_construction_raises(self):
-        with patch(
-            "somewheria_app.services.properties.threading.Thread",
-            side_effect=RuntimeError("thread construction failed"),
-        ):
-            # Swallowed — see ``test_flag_cleared_when_thread_start_raises``.
-            self.service.trigger_background_refresh("admin@example.com")
+        # See ``test_flag_cleared_when_thread_start_raises`` for the env-pop
+        # rationale.
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            with patch(
+                "somewheria_app.services.properties.threading.Thread",
+                side_effect=RuntimeError("thread construction failed"),
+            ):
+                # Swallowed — see ``test_flag_cleared_when_thread_start_raises``.
+                self.service.trigger_background_refresh("admin@example.com")
 
-        self.assertFalse(self.service._background_refresh_active)
+            self.assertFalse(self.service._background_refresh_active)
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
 
     def test_followup_trigger_still_fires_after_start_failure(self):
         # End-to-end: a failed bootstrap must not permanently disable the
         # coalesce path. A second call should proceed to construct and
         # start a thread.
-        with patch(
-            "somewheria_app.services.properties.threading.Thread"
-        ) as thread_cls:
-            failing_thread = MagicMock()
-            failing_thread.start.side_effect = RuntimeError("can't start new thread")
-            good_thread = MagicMock()
-            thread_cls.side_effect = [failing_thread, good_thread]
-            # First attempt: swallowed.
-            self.service.trigger_background_refresh("admin@example.com")
-            # Second attempt proceeds and calls start() on the second Thread.
-            self.service.trigger_background_refresh("admin@example.com")
+        # See ``test_flag_cleared_when_thread_start_raises`` for the env-pop
+        # rationale.
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            with patch(
+                "somewheria_app.services.properties.threading.Thread"
+            ) as thread_cls:
+                failing_thread = MagicMock()
+                failing_thread.start.side_effect = RuntimeError("can't start new thread")
+                good_thread = MagicMock()
+                thread_cls.side_effect = [failing_thread, good_thread]
+                # First attempt: swallowed.
+                self.service.trigger_background_refresh("admin@example.com")
+                # Second attempt proceeds and calls start() on the second Thread.
+                self.service.trigger_background_refresh("admin@example.com")
 
-        self.assertEqual(thread_cls.call_count, 2)
-        good_thread.start.assert_called_once()
+            self.assertEqual(thread_cls.call_count, 2)
+            good_thread.start.assert_called_once()
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
 
 
 class TicketEnqueueThreadBootstrapTestCase(unittest.TestCase):
