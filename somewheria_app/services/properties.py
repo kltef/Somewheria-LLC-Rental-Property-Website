@@ -397,6 +397,31 @@ class PropertyService:
             if self._background_refresh_active:
                 return
             self._background_refresh_active = True
+        # Honour the DISABLE_BACKGROUND_THREADS hatch the rest of the app
+        # uses (``NotificationService.send_email_async``, ``TicketService.
+        # _enqueue_email`` / ``_enqueue_jira_create``, ``ZillowPublisher.
+        # _enqueue``) so test runs stay synchronous and predictable — this
+        # was the one remaining thread-spawning site that still spun up a
+        # daemon thread even when CLAUDE.md's "keep async work out of the
+        # test process" env was set, racing admin-mutation route tests
+        # against a background upstream fetch that only shut up because
+        # it died on unmocked ``requests.get``. ``_refresh_with_change_log``
+        # resets the flag in its own ``finally`` on both success AND
+        # failure so the inline path leaves the coalesce state exactly
+        # where the threaded path would. Wrap in a try/except so an
+        # inline-path raise can't propagate through
+        # ``create_property`` / ``update_property`` / ``upload_image``
+        # AFTER the upstream write has already succeeded — same rationale
+        # the thread-bootstrap catch below documents.
+        if os.getenv("DISABLE_BACKGROUND_THREADS") == "1":
+            try:
+                self._refresh_with_change_log(actor_email)
+            except Exception as exc:
+                self.logger.warning(
+                    "Inline background refresh failed for %r: %s",
+                    actor_email, exc,
+                )
+            return
         # Catch-and-log a failure of the thread bootstrap itself — realistic
         # cases: ``RuntimeError: can't start new thread`` at the OS thread
         # limit under sustained load, ``MemoryError`` allocating the stack.

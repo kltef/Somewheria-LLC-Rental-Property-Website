@@ -161,12 +161,23 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
             self.assertEqual(self.service.get_property_name("prop-1"), "Maple")
 
     def test_trigger_background_refresh_starts_daemon_thread(self):
-        thread_mock = Mock()
-        with patch("somewheria_app.services.properties.threading.Thread", return_value=thread_mock) as thread_ctor:
-            self.service.trigger_background_refresh("admin@example.com")
+        # Pop the test-only ``DISABLE_BACKGROUND_THREADS`` hatch so this test
+        # exercises the real threading.Thread path. With the hatch set,
+        # ``trigger_background_refresh`` runs ``_refresh_with_change_log``
+        # inline (and never touches ``threading.Thread``), which is the
+        # intended test-process behavior but not what this regression
+        # guards. Mirrors ``TicketEnqueueThreadBootstrapTestCase``'s same
+        # env-pop pattern in ``test_services.py``.
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            thread_mock = Mock()
+            with patch("somewheria_app.services.properties.threading.Thread", return_value=thread_mock) as thread_ctor:
+                self.service.trigger_background_refresh("admin@example.com")
 
-        self.assertEqual(thread_ctor.call_args.kwargs["args"], ("admin@example.com",))
-        thread_mock.start.assert_called_once()
+            self.assertEqual(thread_ctor.call_args.kwargs["args"], ("admin@example.com",))
+            thread_mock.start.assert_called_once()
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
 
     def test_trigger_background_refresh_coalesces_concurrent_callers(self):
         # /for-rent-refresh.json accepts up to 6 GETs per minute per IP and
@@ -175,17 +186,63 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         # upstream fanout. Coalesce so at most one is in flight at a time —
         # the running thread's cache update covers everyone arriving while
         # it works.
-        thread_mock = Mock()
+        # Pop the DISABLE_BACKGROUND_THREADS hatch so the real threading
+        # path is exercised; see ``test_trigger_background_refresh_starts_daemon_thread``.
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            thread_mock = Mock()
+            with patch(
+                "somewheria_app.services.properties.threading.Thread",
+                return_value=thread_mock,
+            ) as thread_ctor:
+                self.service.trigger_background_refresh("admin@example.com")
+                self.service.trigger_background_refresh("user@example.com")
+                self.service.trigger_background_refresh("anonymous")
+
+            thread_ctor.assert_called_once()
+            thread_mock.start.assert_called_once()
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
+
+    def test_trigger_background_refresh_runs_inline_when_threads_disabled(self):
+        # Honour ``DISABLE_BACKGROUND_THREADS=1`` (set globally at the top of
+        # this file and documented in CLAUDE.md as "keep async work out of
+        # the test process") so ``trigger_background_refresh`` runs the
+        # change-log refresh synchronously instead of spawning a daemon
+        # thread. Matches the hatch already honoured by
+        # ``NotificationService.send_email_async``,
+        # ``TicketService._enqueue_email``/``_enqueue_jira_create``, and
+        # ``ZillowPublisher._enqueue``.
+        self.assertEqual(os.environ.get("DISABLE_BACKGROUND_THREADS"), "1")
         with patch(
             "somewheria_app.services.properties.threading.Thread",
-            return_value=thread_mock,
-        ) as thread_ctor:
+        ) as thread_ctor, patch.object(
+            self.service, "_refresh_with_change_log"
+        ) as refresh_mock:
             self.service.trigger_background_refresh("admin@example.com")
-            self.service.trigger_background_refresh("user@example.com")
-            self.service.trigger_background_refresh("anonymous")
 
-        thread_ctor.assert_called_once()
-        thread_mock.start.assert_called_once()
+        thread_ctor.assert_not_called()
+        refresh_mock.assert_called_once_with("admin@example.com")
+
+    def test_trigger_background_refresh_inline_swallows_worker_exception(self):
+        # When ``DISABLE_BACKGROUND_THREADS=1`` runs the refresh inline, a
+        # raise from the worker must NOT propagate back through
+        # ``create_property`` / ``update_property`` / ``upload_image`` AFTER
+        # the upstream write has already succeeded — mirrors the
+        # thread-bootstrap catch's rationale for the async path. The outer
+        # ``finally`` in ``_refresh_with_change_log`` itself swallows its
+        # own exceptions and resets the flag; this guard belongs to the
+        # outer method so a hypothetical future change that lets an
+        # exception escape ``_refresh_with_change_log`` still can't 503 a
+        # successful admin mutation.
+        self.assertEqual(os.environ.get("DISABLE_BACKGROUND_THREADS"), "1")
+        with patch.object(
+            self.service,
+            "_refresh_with_change_log",
+            side_effect=RuntimeError("worker exploded"),
+        ):
+            # Must not raise.
+            self.service.trigger_background_refresh("admin@example.com")
 
     def test_refresh_with_change_log_updates_coalesce_timestamp(self):
         # Sharing ``_last_refresh_monotonic`` with refresh_cache lets a
@@ -208,26 +265,32 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         # raised, otherwise a single upstream blip would wedge the
         # background-refresh path forever (every subsequent caller would
         # see the flag still set and silently skip).
-        thread_mock = Mock()
-        with patch(
-            "somewheria_app.services.properties.threading.Thread",
-            return_value=thread_mock,
-        ):
-            self.service.trigger_background_refresh("admin@example.com")
-        self.assertTrue(self.service._background_refresh_active)
+        # Pop the DISABLE_BACKGROUND_THREADS hatch so the threaded path is
+        # exercised; see ``test_trigger_background_refresh_starts_daemon_thread``.
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            thread_mock = Mock()
+            with patch(
+                "somewheria_app.services.properties.threading.Thread",
+                return_value=thread_mock,
+            ):
+                self.service.trigger_background_refresh("admin@example.com")
+            self.assertTrue(self.service._background_refresh_active)
 
-        with patch.object(
-            self.service, "fetch_all_properties", side_effect=RuntimeError("boom")
-        ):
-            self.service._refresh_with_change_log("admin@example.com")
-        self.assertFalse(self.service._background_refresh_active)
+            with patch.object(
+                self.service, "fetch_all_properties", side_effect=RuntimeError("boom")
+            ):
+                self.service._refresh_with_change_log("admin@example.com")
+            self.assertFalse(self.service._background_refresh_active)
 
-        with patch(
-            "somewheria_app.services.properties.threading.Thread",
-            return_value=thread_mock,
-        ) as thread_ctor:
-            self.service.trigger_background_refresh("admin@example.com")
-        thread_ctor.assert_called_once()
+            with patch(
+                "somewheria_app.services.properties.threading.Thread",
+                return_value=thread_mock,
+            ) as thread_ctor:
+                self.service.trigger_background_refresh("admin@example.com")
+            thread_ctor.assert_called_once()
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
 
     def test_refresh_with_change_log_returns_when_snapshot_is_unchanged(self):
         self.service.cache = [{"id": "prop-1", "name": "Old"}]
