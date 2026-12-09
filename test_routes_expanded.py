@@ -312,6 +312,16 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn(b"Property not found", response.data)
 
+    def test_property_details_percent_encoded_newline_never_reaches_upstream(self):
+        # Flask's default string converter decodes ``%0A`` and routes
+        # "/property/prop-1%0A" with uuid="prop-1\n". The cold-cache direct
+        # fetch must refuse that id instead of relaying it upstream.
+        with patch("somewheria_app.services.properties.requests.get") as get_mock:
+            response = self.client.get("/property/prop-1%0A")
+
+        self.assertEqual(response.status_code, 404)
+        get_mock.assert_not_called()
+
     def test_property_details_falls_back_to_direct_fetch_on_cold_cache(self):
         # Cache empty (e.g. right after a restart), but a direct fetch finds
         # the listing — the page must render, not 404, so crawlers/shared
