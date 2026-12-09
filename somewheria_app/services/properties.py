@@ -36,7 +36,23 @@ MAX_IMAGE_DIMENSION = 6000
 # it keeps a multi-photo page to a couple of MB instead of ~8 MB.
 MAX_GALLERY_EDGE = 1200
 GALLERY_JPEG_QUALITY = 80
-PROPERTY_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+PROPERTY_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def is_valid_property_id(value) -> bool:
+    """Return True when ``value`` is a safe property id for an outbound URL.
+
+    Uses ``fullmatch`` rather than ``match`` against an ``^...$`` pattern:
+    Python's ``$`` also matches just before a trailing newline, so the old
+    ``PROPERTY_ID_PATTERN.match("prop-1\\n")`` check accepted the id. Flask's
+    default ``<uuid>`` string converter happily routes ``/property/prop-1%0A``
+    with the decoded ``"prop-1\\n"``, which then flowed into the upstream
+    details/photos/thumbnail/DELETE URLs and — via ``upload_image`` — into an
+    on-disk filename containing a literal newline. Same bypass the email
+    validator closed in ``validation.is_valid_email``. Non-strings are
+    rejected outright instead of relying on ``or ""`` coercion.
+    """
+    return isinstance(value, str) and PROPERTY_ID_PATTERN.fullmatch(value) is not None
 
 # Tighten Pillow's own decompression-bomb threshold so even if our explicit
 # checks miss a code path, decoding raises rather than silently allocating.
@@ -660,7 +676,7 @@ class PropertyService:
         # Defense in depth: refuse property IDs that don't match the expected
         # shape so a malformed upstream response can't smuggle traversal
         # sequences ("../") into our outbound HTTP paths.
-        if not PROPERTY_ID_PATTERN.match(property_id or ""):
+        if not is_valid_property_id(property_id):
             self.logger.warning("Refusing to fetch property with invalid id: %r", property_id)
             return None
         try:
@@ -1133,7 +1149,7 @@ class PropertyService:
         # ``toggle_sale`` are implicitly protected because they look the id
         # up in the cache first; ``delete_property`` skips that lookup so the
         # check has to live here.
-        if not PROPERTY_ID_PATTERN.match(property_id or ""):
+        if not is_valid_property_id(property_id):
             raise KeyError("Invalid property id.")
         response = requests.delete(
             f"{self.config.api_base_url}/properties/{property_id}",
@@ -1218,7 +1234,7 @@ class PropertyService:
         self._safe_zillow_publish("publish_for_sale_toggle", property_id, new_status)
 
     def upload_image(self, property_id: str, uploaded_file, url_root: str, actor_email: str) -> str:
-        if not PROPERTY_ID_PATTERN.match(property_id or ""):
+        if not is_valid_property_id(property_id):
             raise UploadValidationError("Invalid property id.")
 
         original_name = secure_filename(uploaded_file.filename or "")
@@ -1308,7 +1324,7 @@ class PropertyService:
     def fetch_live_property_name(self, property_id: str) -> str | None:
         # Validate the id at the boundary so unsanitized values can't smuggle
         # path-traversal sequences ("../") into the outbound URL.
-        if not PROPERTY_ID_PATTERN.match(property_id or ""):
+        if not is_valid_property_id(property_id):
             return None
         try:
             response = requests.get(

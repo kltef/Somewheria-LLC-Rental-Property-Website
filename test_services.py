@@ -13,7 +13,7 @@ from flask import Flask, session
 from somewheria_app.services.appointments import AppointmentService
 from somewheria_app.services.auth import AuthService
 from somewheria_app.services.notifications import NotificationService
-from somewheria_app.services.properties import PropertyService
+from somewheria_app.services.properties import PropertyService, UploadValidationError
 from somewheria_app.services.storage import FileStorageService
 from somewheria_app.services.validation import is_valid_email
 
@@ -2803,6 +2803,32 @@ class PropertyWritePathTestCase(unittest.TestCase):
 
         self.assertIsNone(result)
         get_mock.assert_not_called()
+
+    def test_property_id_boundary_rejects_trailing_newline(self):
+        # ``^...$`` + ``.match`` accepted "prop-1\n" because ``$`` matches
+        # before a trailing newline. Every outbound-URL boundary must reject
+        # it before any HTTP call or filesystem write happens.
+        from somewheria_app.services.properties import is_valid_property_id
+
+        self.assertTrue(is_valid_property_id("prop-1"))
+        for bad in ("prop-1\n", "prop-1\r\n", "\nprop-1", "", None, 42, "a" * 65):
+            self.assertFalse(is_valid_property_id(bad), repr(bad))
+
+        with patch("somewheria_app.services.properties.requests.get") as get_mock:
+            self.assertIsNone(self.service.fetch_property_record("prop-1\n"))
+            self.assertIsNone(self.service.fetch_live_property_name("prop-1\n"))
+        get_mock.assert_not_called()
+
+        with patch("somewheria_app.services.properties.requests.delete") as delete_mock:
+            with self.assertRaises(KeyError):
+                self.service.delete_property("prop-1\n", "admin@example.com")
+        delete_mock.assert_not_called()
+
+        uploaded = Mock()
+        uploaded.filename = "photo.png"
+        with self.assertRaises(UploadValidationError):
+            self.service.upload_image("prop-1\n", uploaded, "http://x/", "admin@example.com")
+        uploaded.stream.read.assert_not_called()
 
     def test_fetch_property_record_ignores_non_string_photo_urls(self):
         details_response = Mock()
