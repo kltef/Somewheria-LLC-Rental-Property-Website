@@ -2228,33 +2228,6 @@ class PropertyServiceTestCase(unittest.TestCase):
         ):
             self.assertIsNone(self.service.fetch_property_record("prop-1"))
 
-    def test_get_base64_image_from_url_rejects_oversize_content_length(self):
-        from somewheria_app.services.properties import MAX_IMAGE_BYTES
-
-        oversize = MAX_IMAGE_BYTES + 1
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.headers = {"Content-Length": str(oversize)}
-        response.raise_for_status.return_value = None
-        response.iter_content.return_value = iter([])
-
-        with patch("somewheria_app.services.properties.requests.get", return_value=response):
-            self.assertIsNone(self.service.get_base64_image_from_url("https://example.com/big.jpg"))
-
-    def test_get_base64_image_from_url_rejects_oversize_streamed(self):
-        from somewheria_app.services.properties import MAX_IMAGE_BYTES
-
-        # No Content-Length header (chunked / unknown size); the cap must be
-        # enforced while iterating chunks.
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.headers = {}
-        response.raise_for_status.return_value = None
-        response.iter_content.return_value = iter([b"x" * (MAX_IMAGE_BYTES + 1)])
-
-        with patch("somewheria_app.services.properties.requests.get", return_value=response):
-            self.assertIsNone(self.service.get_base64_image_from_url("https://example.com/big.jpg"))
-
 
 class NotificationServiceTestCase(unittest.TestCase):
     def setUp(self):
@@ -2849,15 +2822,15 @@ class PropertyWritePathTestCase(unittest.TestCase):
         def fake_get(url, *args, **kwargs):
             return responses[url]
 
-        with patch("somewheria_app.services.properties.requests.get", side_effect=fake_get), patch.object(
-            self.service, "get_base64_image_from_url"
-        ) as encode_mock:
+        with patch("somewheria_app.services.properties.requests.get", side_effect=fake_get) as get_mock:
             record = self.service.fetch_property_record("prop-1")
 
         # Photos are kept as S3 URLs (loaded by the browser directly), not
-        # downloaded/base64-encoded here — the encoder is never called, and
-        # non-string entries are dropped.
-        encode_mock.assert_not_called()
+        # downloaded/base64-encoded here — only the three metadata endpoints
+        # are fetched (never the photo URLs themselves), and non-string
+        # entries are dropped.
+        fetched = {call.args[0] for call in get_mock.call_args_list}
+        self.assertEqual(fetched, set(responses))
         self.assertIsNotNone(record)
         self.assertEqual(record["photos"], ["https://example.com/p.jpg"])
 

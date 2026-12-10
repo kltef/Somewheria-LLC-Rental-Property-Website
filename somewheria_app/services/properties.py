@@ -29,13 +29,6 @@ MAX_IMAGE_PIXELS = 24_000_000
 # Cap any single dimension so an extreme aspect ratio can't blow up the
 # letterbox output even when total pixel count is within MAX_IMAGE_PIXELS.
 MAX_IMAGE_DIMENSION = 6000
-# Longest edge for gallery photos embedded (base64) in a property page. Full
-# 24MP phone photos both blew past the letterbox pixel guard (so they were
-# dropped from the listing entirely) and bloated the inline payload to several
-# MB each. 1200px is plenty for a web gallery; combined with GALLERY_JPEG_QUALITY
-# it keeps a multi-photo page to a couple of MB instead of ~8 MB.
-MAX_GALLERY_EDGE = 1200
-GALLERY_JPEG_QUALITY = 80
 PROPERTY_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -922,46 +915,6 @@ class PropertyService:
         new_image = Image.new("RGB", (new_width, new_height), color=(0, 0, 0))
         new_image.paste(image, ((new_width - width) // 2, (new_height - height) // 2))
         return new_image
-
-    def get_base64_image_from_url(self, url: str):
-        try:
-            # Stream the download with a hard byte cap so a misbehaving or
-            # hostile upstream can't exhaust memory by serving an enormous
-            # payload. Reject early via Content-Length when present, then
-            # enforce the cap during streaming for chunked / unknown-length
-            # responses.
-            with requests.get(url, timeout=10, stream=True) as image_response:
-                image_response.raise_for_status()
-                advertised = image_response.headers.get("Content-Length")
-                if advertised and advertised.isdigit() and int(advertised) > MAX_IMAGE_BYTES:
-                    raise ValueError(f"Image exceeds {MAX_IMAGE_BYTES} byte limit")
-                buffer = BytesIO()
-                total = 0
-                for chunk in image_response.iter_content(chunk_size=64 * 1024):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > MAX_IMAGE_BYTES:
-                        raise ValueError(f"Image exceeds {MAX_IMAGE_BYTES} byte limit")
-                    buffer.write(chunk)
-                raw = buffer.getvalue()
-            with Image.open(BytesIO(raw)) as image:
-                _ensure_safe_image_dimensions(image)
-                oriented = ImageOps.exif_transpose(image).convert("RGB")
-                # Downscale big source photos BEFORE letterboxing: a full-res
-                # landscape photo (e.g. 6000x4000) letterboxes to a canvas that
-                # exceeds MAX_IMAGE_PIXELS, so the old code dropped the photo
-                # entirely. thumbnail() only ever shrinks and preserves aspect
-                # ratio, so smaller images pass through untouched.
-                oriented.thumbnail((MAX_GALLERY_EDGE, MAX_GALLERY_EDGE))
-                processed = self.letterbox_to_16_9(oriented)
-                out = BytesIO()
-                processed.save(out, format="JPEG", quality=GALLERY_JPEG_QUALITY, optimize=True)
-                encoded = base64.b64encode(out.getvalue()).decode("utf-8")
-                return f"data:image/jpeg;base64,{encoded}"
-        except Exception as exc:
-            self.logger.warning("Could not process image %s: %s", url, exc)
-            return None
 
     def property_payload_from_form(self, form) -> dict:
         custom_amenities = form.get("custom_amenities", "").strip()
