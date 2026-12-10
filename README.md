@@ -90,7 +90,7 @@ visitor → /for-rent
             ├─ GET /propertiesforrent           (list of UUIDs)
             └─ for each UUID, in a 8-worker pool:
                ├─ GET /properties/<uuid>/details
-               ├─ GET /properties/<uuid>/photos      (then base64-encode each)
+               ├─ GET /properties/<uuid>/photos      (S3 URLs, kept as-is)
                └─ GET /properties/<uuid>/thumbnail
         → properties_cache (in-memory, locked)
         → render for_rent.html

@@ -1,4 +1,3 @@
-import base64
 import copy
 import importlib
 import io
@@ -7,7 +6,7 @@ import runpy
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, mock_open, patch
+from unittest.mock import Mock, mock_open, patch
 
 import requests
 from flask import Flask, Response, abort
@@ -812,33 +811,6 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
 
         self.assertEqual(result.size, (2000, 1125))
 
-    def test_get_base64_image_from_url_returns_data_url(self):
-        image = Image.new("RGB", (16, 9), color="green")
-        buffer = io.BytesIO()
-        image.save(buffer, format="PNG")
-        payload = buffer.getvalue()
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.headers = {"Content-Length": str(len(payload))}
-        response.raise_for_status.return_value = None
-        response.iter_content.return_value = iter([payload])
-
-        with patch("somewheria_app.services.properties.requests.get", return_value=response):
-            encoded = self.service.get_base64_image_from_url("https://example.com/image.png")
-
-        self.assertTrue(encoded.startswith("data:image/jpeg;base64,"))
-        base64.b64decode(encoded.split(",", 1)[1])
-
-    def test_get_base64_image_from_url_returns_none_on_failure(self):
-        with patch("somewheria_app.services.properties.requests.get", side_effect=RuntimeError("boom")), patch.object(
-            self.service.logger,
-            "warning",
-        ) as warning_mock:
-            encoded = self.service.get_base64_image_from_url("https://example.com/image.png")
-
-        self.assertIsNone(encoded)
-        warning_mock.assert_called_once()
-
     def test_create_property_posts_payload_and_returns_id(self):
         form = SimpleNamespace(
             get=lambda key, default="": {"name": "Maple House", "address": "123 Main St"}.get(key, default),
@@ -1024,49 +996,6 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         image.size = (100, MAX_IMAGE_DIMENSION)
         with self.assertRaises(UploadValidationError):
             self.service.letterbox_to_16_9(image)
-
-    def test_get_base64_image_from_url_rejects_oversized_dimensions(self):
-        from somewheria_app.services.properties import MAX_IMAGE_DIMENSION
-
-        buffer = io.BytesIO()
-        Image.new("RGB", (MAX_IMAGE_DIMENSION + 1, 10), color="white").save(
-            buffer, format="PNG"
-        )
-        payload = buffer.getvalue()
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.headers = {"Content-Length": str(len(payload))}
-        response.raise_for_status.return_value = None
-        response.iter_content.return_value = iter([payload])
-
-        with patch(
-            "somewheria_app.services.properties.requests.get", return_value=response
-        ), patch.object(self.service.logger, "warning") as warning_mock:
-            encoded = self.service.get_base64_image_from_url(
-                "https://example.com/huge.png"
-            )
-
-        self.assertIsNone(encoded)
-        warning_mock.assert_called_once()
-
-    def test_get_base64_image_downscales_large_landscape_instead_of_dropping(self):
-        # Regression: a full-res landscape photo (within the per-side cap) used
-        # to letterbox past MAX_IMAGE_PIXELS and get dropped. It must now be
-        # downscaled and returned as a data URI instead.
-        buffer = io.BytesIO()
-        Image.new("RGB", (6000, 4000), color="white").save(buffer, format="JPEG")
-        payload = buffer.getvalue()
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.headers = {"Content-Length": str(len(payload))}
-        response.raise_for_status.return_value = None
-        response.iter_content.return_value = iter([payload])
-
-        with patch("somewheria_app.services.properties.requests.get", return_value=response):
-            encoded = self.service.get_base64_image_from_url("https://example.com/big.jpg")
-
-        self.assertIsNotNone(encoded)
-        self.assertTrue(encoded.startswith("data:image/jpeg;base64,"))
 
     def test_upload_image_logs_association_failure(self):
         file_bytes = io.BytesIO()

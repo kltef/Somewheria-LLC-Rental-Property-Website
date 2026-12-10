@@ -168,7 +168,7 @@ status counters, PropertyService wiring) is already in place.
 2. Whether deletes / for-sale toggles are supported on the chosen path, or
    whether we need to fall back to "republish without the listing" semantics.
 3. Whether photos must be hosted on a public URL Zillow can fetch, or whether
-   the API accepts inline base64 (the site currently stores base64 in the
+   the API accepts inline base64 (the site stores S3 photo URLs in the
    property cache).
 4. Source-of-truth contract: site is canonical. If Zillow ever pushes back
    data (lead capture, status updates), confirm we will treat that as
