@@ -2030,6 +2030,57 @@ class CoverageRouteBranchTestCase(unittest.TestCase):
         self.assertIn(b"Authentication failed", response.data)
         notify_mock.assert_called_once()
 
+    def test_google_callback_user_cancel_does_not_notify_admin(self):
+        # Google redirects back with ``error=access_denied`` (and no code)
+        # when the user cancels the account picker. That is not an
+        # operational fault: no token exchange, no admin email, and no
+        # consumption of the per-subject error-email cooldown that would
+        # otherwise mask a real OAuth failure for the next 10 minutes.
+        self.configure_google()
+        self._set_oauth_state()
+        flow = self.make_flow(fetch_side_effect=RuntimeError("should not be called"))
+        with patch(
+            "somewheria_app.routes.auth_routes.Flow.from_client_config", return_value=flow
+        ) as flow_factory, patch.object(
+            self.services.notifications, "log_and_notify_error"
+        ) as notify_mock:
+            response = self.client.get(
+                "/google/callback?state=test-state&error=access_denied"
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"Sign-in was cancelled", response.data)
+        flow_factory.assert_not_called()
+        notify_mock.assert_not_called()
+
+    def test_google_callback_other_oauth_error_does_not_notify_admin(self):
+        self.configure_google()
+        self._set_oauth_state()
+        with patch(
+            "somewheria_app.routes.auth_routes.Flow.from_client_config"
+        ) as flow_factory, patch.object(
+            self.services.notifications, "log_and_notify_error"
+        ) as notify_mock:
+            response = self.client.get(
+                "/google/callback?state=test-state&error=temporarily_unavailable"
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"Authentication failed", response.data)
+        flow_factory.assert_not_called()
+        notify_mock.assert_not_called()
+
+    def test_google_callback_error_param_still_requires_valid_state(self):
+        # The error short-circuit sits after the state check, so a forged
+        # ``?error=`` without the matching session state is still rejected
+        # as an invalid-state request.
+        self.configure_google()
+        self._set_oauth_state("real-state")
+        response = self.client.get("/google/callback?state=forged&error=access_denied")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"invalid state", response.data)
+
     def test_save_edit_returns_500_on_generic_error(self):
         self.login_as("admin", email="admin@example.com")
         with patch.object(self.services.properties, "update_property", side_effect=RuntimeError("boom")), patch.object(
