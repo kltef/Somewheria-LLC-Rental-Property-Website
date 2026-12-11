@@ -110,6 +110,27 @@ def google_callback():
             error="Authentication failed: invalid state. Please try again.",
         ), 400
 
+    # Google redirects back with ``?error=<code>&state=...`` (and no
+    # ``code``) when the user cancels the account picker / consent screen
+    # (``access_denied``) or the authorization request is otherwise refused
+    # (RFC 6749 §4.1.2.1). Previously that fell straight into
+    # ``flow.fetch_token``, which raised; the broad ``except`` below then
+    # routed it through ``log_and_notify_error("Google OAuth Error", ...)``
+    # — counting an error on the dashboard, logging at ERROR, emailing the
+    # admin, and (because that email is cooldown-throttled per subject)
+    # suppressing the alert for any *real* OAuth failure in the next
+    # 10 minutes. A user changing their mind is not an operational fault:
+    # handle it here without the admin notification.
+    oauth_error = request.args.get("error", "")
+    if oauth_error:
+        logger.info("OAuth callback returned error=%r", oauth_error[:64])
+        message = (
+            "Sign-in was cancelled. You can try again whenever you're ready."
+            if oauth_error == "access_denied"
+            else "Authentication failed. Please try again."
+        )
+        return render_template("login.html", title="Login", error=message), 400
+
     try:
         flow = Flow.from_client_config(
             {
