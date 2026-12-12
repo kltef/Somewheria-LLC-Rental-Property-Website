@@ -17,17 +17,112 @@ import uuid
 from io import BytesIO
 from typing import Iterable
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .console import get_console_logger
 from .properties import (
     ALLOWED_IMAGE_EXTENSIONS,
     MAX_IMAGE_BYTES,
+    MAX_IMAGE_PIXELS,
     UploadValidationError,
     _ensure_safe_image_dimensions,
 )
 from .timeutil import utcnow_iso
 from .validation import is_valid_email
+
+
+# Extension -> Pillow encoder for re-encoding ticket photos. Keyed on the
+# (already allow-listed) upload extension rather than the sniffed
+# ``Image.format`` so the bytes written to disk always match the suffix the
+# static handler derives the Content-Type from.
+_TICKET_PHOTO_FORMATS = {
+    "jpg": "JPEG",
+    "jpeg": "JPEG",
+    "png": "PNG",
+    "gif": "GIF",
+    "webp": "WEBP",
+}
+
+
+def _reencode_ticket_photo(raw: bytes, ext: str) -> bytes:
+    """Decode ``raw`` and re-encode it with every metadata block dropped.
+
+    Ticket photos are served straight out of ``static/uploads/tickets/``
+    with no auth check, and they are overwhelmingly taken on a renter's
+    phone *inside their home* — so the camera's EXIF block routinely
+    carries GPS coordinates (plus device make/model/serial and capture
+    time). Writing the upload byte-for-byte, as ``add_photo`` used to,
+    published all of that to anyone holding the URL. Listing photos never
+    had this problem because ``PropertyService.upload_image`` re-encodes
+    through Pillow; this gives ticket photos the same treatment.
+
+    The image is rebuilt from pixel data only (``info`` cleared, no
+    ``exif=`` / ``icc_profile=`` / ``pnginfo=`` passed to ``save``), so
+    EXIF, XMP, IPTC, PNG text chunks and GIF comments are all discarded.
+    ``exif_transpose`` bakes the EXIF orientation into the pixels first so
+    portrait phone shots don't come out sideways once the orientation tag
+    is gone. Animated GIF/WebP keep their frames.
+
+    Raises ``UploadValidationError`` if Pillow can't decode / re-encode.
+    """
+    fmt = _TICKET_PHOTO_FORMATS.get(ext)
+    if fmt is None:
+        raise UploadValidationError("Unsupported image type.")
+    try:
+        with Image.open(BytesIO(raw)) as source:
+            _ensure_safe_image_dimensions(source)
+            animated = bool(getattr(source, "is_animated", False)) and fmt in ("GIF", "WEBP")
+            if animated:
+                # Every frame is decoded to a full RGBA raster, so bound the
+                # *total* pixel count — the per-frame dimension guard alone
+                # would let a 16 MB GIF of thousands of near-empty delta
+                # frames expand into gigabytes of RGBA buffers.
+                width, height = source.size
+                if source.n_frames * width * height > MAX_IMAGE_PIXELS:
+                    raise UploadValidationError(
+                        "Animated image is too large. Please upload a still photo."
+                    )
+                frames = []
+                durations = []
+                for index in range(source.n_frames):
+                    source.seek(index)
+                    frame = source.convert("RGBA")
+                    frame.info = {}
+                    frames.append(frame)
+                    durations.append(source.info.get("duration", 100))
+                out = BytesIO()
+                frames[0].save(
+                    out,
+                    format=fmt,
+                    save_all=True,
+                    append_images=frames[1:],
+                    duration=durations,
+                    loop=source.info.get("loop", 0),
+                )
+                return out.getvalue()
+
+            image = ImageOps.exif_transpose(source)
+            if fmt == "JPEG":
+                target_mode = image.mode if image.mode in ("RGB", "L") else "RGB"
+            elif fmt == "WEBP":
+                target_mode = image.mode if image.mode in ("RGB", "RGBA") else "RGBA"
+            elif fmt == "PNG":
+                target_mode = image.mode if image.mode in ("1", "L", "LA", "P", "RGB", "RGBA") else "RGBA"
+            else:  # GIF
+                target_mode = image.mode if image.mode in ("1", "L", "P") else "RGB"
+            # ``convert`` always returns a fresh image, but carry over
+            # nothing from ``info`` regardless — that dict is where Pillow
+            # stashes exif / icc_profile / xmp / comment for re-save.
+            clean = image.convert(target_mode)
+            clean.info = {}
+            out = BytesIO()
+            save_kwargs = {"quality": 90} if fmt in ("JPEG", "WEBP") else {}
+            clean.save(out, format=fmt, **save_kwargs)
+            return out.getvalue()
+    except UploadValidationError:
+        raise
+    except Exception as exc:
+        raise UploadValidationError("File is not a valid image.") from exc
 
 
 MAX_TICKET_PHOTOS = 5
@@ -738,6 +833,9 @@ class TicketService:
             raise
         except Exception as exc:
             raise UploadValidationError("File is not a valid image.") from exc
+        # Strip EXIF/GPS and other metadata before anything touches disk —
+        # see ``_reencode_ticket_photo``.
+        raw = _reencode_ticket_photo(raw, ext)
 
         # Hold the storage lock across the load → limit check → binary
         # save → tickets save sequence so two concurrent uploads to the

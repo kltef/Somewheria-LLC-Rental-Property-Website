@@ -5186,5 +5186,150 @@ class TicketEnqueueThreadBootstrapTestCase(unittest.TestCase):
             os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
 
 
+class TicketPhotoMetadataStrippingTestCase(unittest.TestCase):
+    """``TicketService.add_photo`` must not publish camera metadata.
+
+    Ticket photos are served unauthenticated from ``static/uploads/tickets``
+    and are usually phone shots taken inside the renter's home, so a
+    byte-for-byte write leaked EXIF GPS coordinates to anyone holding the
+    URL. ``_reencode_ticket_photo`` rebuilds the image from pixels only.
+    """
+
+    @staticmethod
+    def _exif_with_gps(orientation=None):
+        from PIL import Image
+
+        exif = Image.Exif()
+        exif[0x010F] = "PhoneMakerCo"  # Make
+        exif[0x8825] = {1: "N", 2: (45.0, 30.0, 0.0)}  # GPS IFD
+        if orientation is not None:
+            exif[0x0112] = orientation
+        return exif
+
+    def _encode(self, fmt, **kwargs):
+        from io import BytesIO
+
+        from PIL import Image
+
+        buf = BytesIO()
+        Image.new("RGB", (40, 20), "red").save(buf, format=fmt, **kwargs)
+        return buf.getvalue()
+
+    def test_strips_exif_and_gps_from_still_formats(self):
+        from io import BytesIO
+
+        from PIL import Image, PngImagePlugin
+
+        from somewheria_app.services.tickets import _reencode_ticket_photo
+
+        png_info = PngImagePlugin.PngInfo()
+        png_info.add_text("Comment", "home-address-here")
+        cases = [
+            ("jpg", "JPEG", {"exif": self._exif_with_gps()}),
+            ("webp", "WEBP", {"exif": self._exif_with_gps()}),
+            ("png", "PNG", {"exif": self._exif_with_gps(), "pnginfo": png_info}),
+        ]
+        for ext, fmt, kwargs in cases:
+            with self.subTest(ext=ext):
+                raw = self._encode(fmt, **kwargs)
+                self.assertIn(b"PhoneMakerCo", raw)  # sanity: fixture carries EXIF
+                out = _reencode_ticket_photo(raw, ext)
+                self.assertNotIn(b"PhoneMakerCo", out)
+                self.assertNotIn(b"home-address-here", out)
+                with Image.open(BytesIO(out)) as image:
+                    self.assertEqual(image.format, fmt)
+                    self.assertEqual(dict(image.getexif()), {})
+                    self.assertNotIn(0x8825, image.getexif().get_ifd(0x8825) or {})
+
+    def test_bakes_in_exif_orientation(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        from somewheria_app.services.tickets import _reencode_ticket_photo
+
+        # Orientation 6 = rotate 90° CW on display; the stored 40x20 raster
+        # must come out 20x40 once the tag is gone.
+        raw = self._encode("JPEG", exif=self._exif_with_gps(orientation=6))
+        with Image.open(BytesIO(_reencode_ticket_photo(raw, "jpg"))) as image:
+            self.assertEqual(image.size, (20, 40))
+
+    def test_output_format_follows_extension(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        from somewheria_app.services.tickets import _reencode_ticket_photo
+
+        buf = BytesIO()
+        Image.new("RGBA", (8, 8), (0, 0, 255, 128)).save(buf, format="PNG")
+        with Image.open(BytesIO(_reencode_ticket_photo(buf.getvalue(), "jpeg"))) as image:
+            self.assertEqual(image.format, "JPEG")
+            self.assertEqual(image.mode, "RGB")
+
+    def test_animated_gif_keeps_frames_and_drops_comment(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        from somewheria_app.services.tickets import _reencode_ticket_photo
+
+        frames = [Image.new("RGB", (10, 10), c) for c in ("red", "green", "blue")]
+        buf = BytesIO()
+        frames[0].save(
+            buf, format="GIF", save_all=True, append_images=frames[1:],
+            duration=50, loop=0, comment=b"hidden-comment",
+        )
+        out = _reencode_ticket_photo(buf.getvalue(), "gif")
+        self.assertNotIn(b"hidden-comment", out)
+        with Image.open(BytesIO(out)) as image:
+            self.assertEqual(image.n_frames, 3)
+
+    def test_rejects_animation_whose_total_pixels_exceed_cap(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        from somewheria_app.services.tickets import _reencode_ticket_photo
+
+        frames = [Image.new("RGB", (4000, 4000), c) for c in ("red", "green")]
+        buf = BytesIO()
+        frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:])
+        with self.assertRaises(UploadValidationError):
+            _reencode_ticket_photo(buf.getvalue(), "gif")
+
+    def test_add_photo_writes_stripped_bytes_to_disk(self):
+        from io import BytesIO
+
+        from somewheria_app.services.tickets import TicketService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = SimpleNamespace(ticket_upload_dir=tmp_path / "tickets")
+            storage = MagicMock()
+            storage.atomic.return_value.__enter__ = Mock(return_value=None)
+            storage.atomic.return_value.__exit__ = Mock(return_value=False)
+            written = {}
+
+            def _save_binary(path, data):
+                written["data"] = data
+                return True
+
+            storage.save_binary_file.side_effect = _save_binary
+            service = TicketService(config, storage, MagicMock())
+            service._load = Mock(return_value=[{"id": "abc123", "photos": []}])
+            service._save = Mock(return_value=True)
+
+            upload = SimpleNamespace(
+                filename="leak.jpg",
+                stream=BytesIO(self._encode("JPEG", exif=self._exif_with_gps())),
+            )
+            result = service.add_photo("abc123", upload, "renter@example.com")
+
+        self.assertIsNotNone(result)
+        self.assertIn("data", written)
+        self.assertNotIn(b"PhoneMakerCo", written["data"])
+
+
 if __name__ == "__main__":
     unittest.main()
