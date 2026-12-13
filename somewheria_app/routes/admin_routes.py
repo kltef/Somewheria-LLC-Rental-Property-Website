@@ -1381,7 +1381,22 @@ def _csv_filename(prefix: str) -> str:
 # Defuse by prefixing the cell with a single quote — same mitigation OWASP
 # recommends. Tab and CR are included because some spreadsheet apps treat them
 # as cell-leading triggers via auto-detection.
-_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+#
+# LF and the full-width forms (U+FF1D ``＝``, U+FF0B ``＋``, U+FF0D ``－``,
+# U+FF20 ``＠``) round out the OWASP CSV-injection trigger list. The full-width
+# variants matter here because the ticket ``title`` column is attacker-
+# controlled (``/tickets/new`` accepts anonymous submissions) and spreadsheet
+# apps running with an East-Asian IME / locale normalize full-width operators
+# to their ASCII equivalents when evaluating a cell — so ``＝HYPERLINK(...)``
+# slipped past the ASCII-only check and still ran as a formula. LF covers a
+# row whose value starts with a newline (hand-edited / migrated data that
+# didn't pass through the ``.strip()`` on the write path): a quoted cell
+# beginning with LF is re-parsed by some importers with the next line's
+# leading character as the cell start.
+_CSV_FORMULA_TRIGGERS = (
+    "=", "+", "-", "@", "\t", "\r", "\n",
+    "\uff1d", "\uff0b", "\uff0d", "\uff20",
+)
 
 
 def _csv_safe(value) -> str:
