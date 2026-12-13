@@ -1,6 +1,8 @@
+import csv
 import copy
 import datetime
 import importlib
+import io
 import os
 import unittest
 from io import BytesIO
@@ -2938,6 +2940,38 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertIn("id,title,status,priority,category,submitter,property_name,created_at,last_updated", body)
         self.assertIn("Leaky faucet", body)
         self.assertIn("renter@example.com", body)
+
+    def test_admin_tickets_export_csv_defuses_formula_triggers(self):
+        # Ticket titles come from an unauthenticated form, so every OWASP
+        # CSV-injection trigger — ASCII and full-width — must be neutralized
+        # with a leading single quote in the exported cell.
+        self.login_as("admin")
+        payloads = [
+            "=HYPERLINK(\"http://evil\")",
+            "+1+1",
+            "-2+3",
+            "@SUM(A1)",
+            "\uff1dHYPERLINK(\"http://evil\")",
+            "\uff0b1",
+            "\uff0d1",
+            "\uff20SUM(A1)",
+        ]
+        tickets = [
+            {"id": f"t{i}", "title": title, "status": "open"}
+            for i, title in enumerate(payloads)
+        ]
+        tickets.append({"id": "lf", "title": "\n=1+1", "status": "open"})
+        tickets.append({"id": "plain", "title": "Leaky faucet", "status": "open"})
+        with patch.object(self.services.tickets, "list_tickets", return_value=tickets):
+            response = self.client.get("/admin/tickets/export.csv")
+
+        self.assertEqual(response.status_code, 200)
+        rows = list(csv.reader(io.StringIO(response.get_data(as_text=True))))
+        titles = {row[0]: row[1] for row in rows[1:]}
+        for i, title in enumerate(payloads):
+            self.assertEqual(titles[f"t{i}"], "'" + title)
+        self.assertEqual(titles["lf"], "'\n=1+1")
+        self.assertEqual(titles["plain"], "Leaky faucet")
 
     def test_admin_tickets_export_csv_forbids_renter(self):
         self.login_as("renter")
