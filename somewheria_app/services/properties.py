@@ -239,6 +239,13 @@ class PropertyService:
     # The window is small enough that the cache stays effectively
     # request-fresh and large enough to absorb a realistic burst.
     REFRESH_COALESCE_SECONDS = 2.0
+    # How long a successful upstream id listing is trusted as the
+    # authoritative set of property ids. Within this window, an id that
+    # was NOT in the listing is reported absent by ``is_known_absent`` so
+    # public cache-miss paths can 404 locally instead of firing an
+    # outbound request per hit. /for-rent refreshes the listing on every
+    # page load, so in practice the window is usually far fresher.
+    LISTED_IDS_TRUST_SECONDS = 300.0
 
     def __init__(self, config, notifications, zillow=None, storage=None) -> None:
         self.config = config
@@ -270,6 +277,13 @@ class PropertyService:
         self._last_refresh_ok = None      # bool of last attempt; None = never run
         self._last_refresh_error = None   # error string from the last failure
         self._last_refresh_seconds = None # duration of the last attempt
+        # Snapshot of the most recent well-formed upstream id listing plus
+        # the monotonic time it was taken. ``None`` until the first listing
+        # succeeds. Replaced wholesale (frozenset) under ``_listed_ids_lock``
+        # so readers never observe a half-built set.
+        self._listed_ids_lock = threading.Lock()
+        self._listed_ids: frozenset[str] | None = None
+        self._listed_ids_at = 0.0
 
     def _safe_zillow_publish(self, method_name: str, *args, **kwargs) -> None:
         if self.zillow is None:
@@ -663,7 +677,54 @@ class PropertyService:
                 continue
             seen.add(item)
             deduped.append(item)
+        # Only an explicit ``property_ids`` list counts as authoritative: a
+        # dict missing the key (an error envelope, a schema change) must not
+        # make every id look absent.
+        if "property_ids" in payload:
+            with self._listed_ids_lock:
+                self._listed_ids = frozenset(deduped)
+                self._listed_ids_at = time.monotonic()
         return deduped
+
+    def is_known_absent(self, property_id: str) -> bool:
+        """Return True when a recent upstream id listing did NOT include
+        ``property_id``.
+
+        Public pages fall back to a direct upstream fetch on a cache miss
+        (``property_details`` → ``fetch_property_record``,
+        ``schedule_appointment`` → ``fetch_live_property_name``) so a cold
+        cache or a listing whose per-property fetch failed during the last
+        refresh still renders. Those fallbacks are unauthenticated and,
+        unlike ``refresh_cache``, neither coalesced nor rate-limited: every
+        GET for an id-shaped path that isn't a real listing
+        (``/property/wp-login``, a stale shared link, a crawler probing
+        random ids) cost an outbound API Gateway call with a 10 s timeout
+        and pinned a worker for its duration. When the listing endpoint
+        told us moments ago which ids exist, an id outside that set is
+        authoritatively absent and the fallback can be skipped.
+
+        Returns False (i.e. "go ahead and fetch") when no listing has
+        succeeded yet, when the snapshot is older than
+        ``LISTED_IDS_TRUST_SECONDS``, or when the id was listed — so the
+        cold-cache and partial-refresh recoveries keep working.
+        """
+        with self._listed_ids_lock:
+            listed = self._listed_ids
+            taken_at = self._listed_ids_at
+        if listed is None:
+            return False
+        if time.monotonic() - taken_at >= self.LISTED_IDS_TRUST_SECONDS:
+            return False
+        return property_id not in listed
+
+    def _note_listed_id(self, property_id: str) -> None:
+        # A listing this process just created upstream must not be reported
+        # absent before the follow-up refresh re-lists it.
+        if not isinstance(property_id, str) or not property_id:
+            return
+        with self._listed_ids_lock:
+            if self._listed_ids is not None:
+                self._listed_ids = self._listed_ids | {property_id}
 
     def fetch_property_record(self, property_id: str):
         # Defense in depth: refuse property IDs that don't match the expected
@@ -961,6 +1022,7 @@ class PropertyService:
         if not isinstance(body, dict):
             body = {}
         new_id = body.get("id") or body.get("property_id") or ""
+        self._note_listed_id(new_id)
         self.notifications.log_site_change(
             actor_email,
             "property_created",

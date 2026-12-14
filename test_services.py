@@ -2144,6 +2144,45 @@ class PropertyServiceTestCase(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.service.toggle_sale("missing", "admin@example.com")
 
+    def _list_ids(self, payload):
+        response = Mock()
+        response.json.return_value = payload
+        with patch("somewheria_app.services.properties.requests.get", return_value=response):
+            return self.service._fetch_property_ids()
+
+    def test_is_known_absent_false_before_any_listing(self):
+        # Cold start: no listing yet, so direct-fetch fallbacks must stay on.
+        self.assertFalse(self.service.is_known_absent("prop-1"))
+
+    def test_is_known_absent_after_successful_listing(self):
+        self._list_ids({"property_ids": ["prop-1", "prop-2"]})
+        self.assertFalse(self.service.is_known_absent("prop-1"))
+        self.assertTrue(self.service.is_known_absent("wp-login"))
+
+    def test_is_known_absent_expires_after_trust_window(self):
+        self._list_ids({"property_ids": ["prop-1"]})
+        self.service._listed_ids_at -= self.service.LISTED_IDS_TRUST_SECONDS + 1
+        self.assertFalse(self.service.is_known_absent("wp-login"))
+
+    def test_is_known_absent_ignores_listing_without_property_ids_key(self):
+        # An error envelope must not make every id look absent.
+        self._list_ids({"message": "Internal server error"})
+        self.assertFalse(self.service.is_known_absent("prop-1"))
+
+    def test_is_known_absent_not_recorded_on_upstream_failure(self):
+        with patch(
+            "somewheria_app.services.properties.requests.get",
+            side_effect=RuntimeError("down"),
+        ):
+            with self.assertRaises(Exception):
+                self.service._fetch_property_ids()
+        self.assertFalse(self.service.is_known_absent("prop-1"))
+
+    def test_note_listed_id_marks_new_listing_present(self):
+        self._list_ids({"property_ids": ["prop-1"]})
+        self.service._note_listed_id("prop-new")
+        self.assertFalse(self.service.is_known_absent("prop-new"))
+
     def test_fetch_live_property_name_returns_name(self):
         response = Mock()
         response.json.return_value = {"name": "Maple House"}
