@@ -164,11 +164,13 @@ def property_details(uuid):
         if role not in ("admin", "high_admin"):
             return "Property not found", 404
     property_info = services.properties.get_property(uuid)
-    if not property_info:
+    if not property_info and not services.properties.is_known_absent(uuid):
         # Cold cache (e.g. just after a restart) or a listing that wasn't in
         # the last refresh: fetch the single record directly so a visitor
         # arriving straight at this URL — a crawler following the sitemap, a
-        # shared link — gets the page instead of a 404.
+        # shared link — gets the page instead of a 404. Skipped when a recent
+        # upstream id listing says the id doesn't exist, so probes for junk
+        # ids don't each cost an outbound API call.
         try:
             property_info = services.properties.fetch_property_record(uuid)
         except Exception as exc:
@@ -259,7 +261,7 @@ def schedule_appointment(uuid):
     # user-facing latency. Mirrors the cache-first idiom already used in
     # ``ticket_routes.create_ticket``.
     property_name = services.properties.get_property_name(uuid)
-    if not property_name:
+    if not property_name and not services.properties.is_known_absent(uuid):
         property_name = services.properties.fetch_live_property_name(uuid)
     if not property_name:
         return jsonify(success=False, error="Property not found."), 404

@@ -26,12 +26,26 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         with self.services.properties.cache_lock:
             self.original_cache = copy.deepcopy(self.services.properties.cache)
             self.services.properties.cache = []
+        # The app is module-level and shared across test files; an earlier
+        # test's mocked upstream id listing must not make this file's ids
+        # look "known absent". Reset the snapshot like the cache above.
+        with self.services.properties._listed_ids_lock:
+            self.original_listed_ids = (
+                self.services.properties._listed_ids,
+                self.services.properties._listed_ids_at,
+            )
+            self.services.properties._listed_ids = None
         self.original_google_client_id = self.services.config.google_client_id
         self.original_google_client_secret = self.services.config.google_client_secret
 
     def tearDown(self):
         with self.services.properties.cache_lock:
             self.services.properties.cache = self.original_cache
+        with self.services.properties._listed_ids_lock:
+            (
+                self.services.properties._listed_ids,
+                self.services.properties._listed_ids_at,
+            ) = self.original_listed_ids
         self.services.config.google_client_id = self.original_google_client_id
         self.services.config.google_client_secret = self.original_google_client_secret
 
@@ -314,6 +328,17 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn(b"Property not found", response.data)
 
+    def test_property_details_skips_direct_fetch_for_known_absent_id(self):
+        # A recent upstream id listing says this id doesn't exist, so the
+        # unauthenticated cache-miss path must 404 without an outbound call.
+        with patch.object(self.services.properties, "is_known_absent", return_value=True), patch.object(
+            self.services.properties, "fetch_property_record"
+        ) as fetch_mock:
+            response = self.client.get("/property/wp-login")
+
+        self.assertEqual(response.status_code, 404)
+        fetch_mock.assert_not_called()
+
     def test_property_details_percent_encoded_newline_never_reaches_upstream(self):
         # Flask's default string converter decodes ``%0A`` and routes
         # "/property/prop-1%0A" with uuid="prop-1\n". The cold-cache direct
@@ -441,6 +466,24 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.get_json()["error"], "Property not found.")
+
+    def test_schedule_appointment_skips_live_lookup_for_known_absent_id(self):
+        future_date = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
+        with patch.object(self.services.properties, "is_known_absent", return_value=True), patch.object(
+            self.services.properties, "fetch_live_property_name"
+        ) as fetch_mock:
+            response = self.client.post(
+                "/property/missing-prop/schedule",
+                json={
+                    "name": "Alex",
+                    "date": future_date,
+                    "contact_method": "email",
+                    "contact_info": "alex@example.com",
+                },
+            )
+
+        self.assertEqual(response.status_code, 404)
+        fetch_mock.assert_not_called()
 
     def test_schedule_appointment_success_sends_email(self):
         future_date = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
