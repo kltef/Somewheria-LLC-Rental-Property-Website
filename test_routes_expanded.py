@@ -2683,7 +2683,9 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertFalse(response.get_json()["success"])
-        notify_mock.assert_called_once()
+        # Client mistake: must not page the admin or burn the
+        # "Upload Error" email cooldown that real failures rely on.
+        notify_mock.assert_not_called()
 
     def test_upload_image_requires_selected_filename(self):
         self.login_as("admin", email="admin@example.com")
@@ -2693,7 +2695,36 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertFalse(response.get_json()["success"])
-        notify_mock.assert_called_once()
+        # Client mistake: must not page the admin or burn the
+        # "Upload Error" email cooldown that real failures rely on.
+        notify_mock.assert_not_called()
+
+    def test_upload_image_client_error_does_not_mask_real_failure_alert(self):
+        # A no-file request used to consume the per-subject "Upload Error"
+        # email cooldown, so a genuine upload failure moments later was
+        # logged but never emailed. Drive the real cooldown path: the
+        # unexpected-failure branch must still dispatch its alert.
+        self.login_as("admin", email="admin@example.com")
+        notifications = self.services.notifications
+        with patch.object(notifications, "_error_email_last_sent", {}), patch.object(
+            notifications, "send_email_async"
+        ) as send_mock, patch.object(
+            self.services.properties, "upload_image", side_effect=RuntimeError("disk full")
+        ):
+            first = self.client.post("/upload-image/prop-1", data={}, content_type="multipart/form-data")
+            second = self.client.post(
+                "/upload-image/prop-1",
+                data={"file": (BytesIO(b"x"), "photo.png")},
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(first.status_code, 400)
+        self.assertEqual(second.status_code, 500)
+        # Exactly one alert, and it's the real failure — not "No file part".
+        send_mock.assert_called_once()
+        subject, body = send_mock.call_args[0][:2]
+        self.assertEqual(subject, "Upload Error")
+        self.assertIn("disk full", body)
 
     def test_image_edit_notify_success(self):
         self.login_as("admin", email="admin@example.com")

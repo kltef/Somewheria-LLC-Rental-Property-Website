@@ -19,11 +19,14 @@ from ..services.auth import (
     renter_required,
     role_rank,
 )
+from ..services.console import get_console_logger
 from ..services.properties import BLANK_PROPERTY, UploadValidationError
 from ..services.registry import get_services
 from ..services.security import rate_limit
 from ..services.timeutil import utcnow_iso
 from ..services.validation import is_valid_email
+
+_logger = get_console_logger("admin")
 
 
 ALLOWED_ROLES = ("renter", "admin", "high_admin")
@@ -154,14 +157,24 @@ def save_edit(id):
 @admin_required
 def upload_image(uuid):
     services = get_services()
+    # A request with no file part / no selected file is a client-side
+    # mistake (an empty picker submit, a stale tab), not an operational
+    # fault: answer 400 and log at INFO, the same way the
+    # ``UploadValidationError`` branch below already treats a bad image.
+    # These used to go through ``log_and_notify_error("Upload Error", ...)``
+    # — counting a dashboard error, logging at ERROR, emailing the admin,
+    # and, because that email is cooldown-throttled per subject, swallowing
+    # the alert for a *real* "Upload Error" (the unexpected-failure branch
+    # below) for the next 10 minutes. Same rationale as the OAuth
+    # ``?error=`` handling in ``auth_routes.google_callback``.
     if "file" not in request.files:
         message = "No file part"
-        services.notifications.log_and_notify_error("Upload Error", message)
+        _logger.info("Rejected image upload for %r: %s", uuid, message)
         return jsonify(success=False, message=message), 400
     uploaded_file = request.files["file"]
-    if uploaded_file.filename == "":
+    if not uploaded_file.filename:
         message = "No selected file"
-        services.notifications.log_and_notify_error("Upload Error", message)
+        _logger.info("Rejected image upload for %r: %s", uuid, message)
         return jsonify(success=False, message=message), 400
     actor_email = (get_current_user() or {}).get("email", "anonymous")
     try:
