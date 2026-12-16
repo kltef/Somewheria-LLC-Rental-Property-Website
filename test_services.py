@@ -1548,6 +1548,43 @@ class AppointmentServiceTestCase(unittest.TestCase):
         self.assertEqual(loaded["prop-1"], {"2030-05-01", "2030-05-02"})
         self.assertEqual(loaded["prop-2"], {"2030-05-01"})
 
+    def test_book_prunes_past_dates_across_properties(self):
+        # Historical bookings have no reader, so book() drops them on write
+        # instead of letting the file grow by one token per booking forever.
+        today = datetime.date.today()
+        past = (today - datetime.timedelta(days=3)).isoformat()
+        older = (today - datetime.timedelta(days=400)).isoformat()
+        future = (today + datetime.timedelta(days=5)).isoformat()
+        new_date = (today + datetime.timedelta(days=7)).isoformat()
+        self.appointments_path.write_text(
+            f"prop-1:{past},{future}\nprop-2:{older}\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(self.service.book("prop-1", new_date))
+        loaded = self.service.load()
+        # prop-2 had only past dates, so its line disappears entirely.
+        self.assertEqual(loaded, {"prop-1": {future, new_date}})
+
+    def test_book_keeps_todays_date(self):
+        today = datetime.date.today().isoformat()
+        self.assertTrue(self.service.book("prop-1", today))
+        self.assertEqual(self.service.load(), {"prop-1": {today}})
+        self.assertFalse(self.service.book("prop-1", today))
+
+    def test_upcoming_booked_dates_filters_past_and_junk(self):
+        self.appointments_path.write_text(
+            "prop-1:2030-01-09,2030-01-10,2030-01-12,garbage\nprop-2:2030-02-01\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            self.service.upcoming_booked_dates("prop-1", today=datetime.date(2030, 1, 10)),
+            ["2030-01-10", "2030-01-12"],
+        )
+        self.assertEqual(
+            self.service.upcoming_booked_dates("missing", today=datetime.date(2030, 1, 10)),
+            [],
+        )
+
     def test_load_skips_empty_property_id_line(self):
         # A line stored with an empty property id (``:2030-01-10``) would
         # otherwise land in the returned map under the "" key and get
