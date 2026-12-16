@@ -1,3 +1,4 @@
+import datetime
 import os
 import tempfile
 import threading
@@ -164,6 +165,45 @@ class AppointmentService:
             if iso_date in booked:
                 return False
             booked.add(iso_date)
+            # Drop dates that have already passed before writing back. Nothing
+            # reads historical bookings (the admin is emailed per request and
+            # the public page only needs upcoming dates to disable them), so
+            # without this the file grew by one token per booking forever —
+            # and ``load()`` re-parses the whole thing on every
+            # ``/property/<uuid>`` render.
+            self._prune_past_dates(appointments, datetime.date.today())
             if not self.save(appointments):
                 return False
             return True
+
+    def upcoming_booked_dates(self, property_id: str, today: datetime.date | None = None) -> list[str]:
+        """Sorted booked dates for ``property_id`` that fall on or after ``today``.
+
+        Used by the public ``/property/<uuid>`` page to grey out taken days in
+        the booking calendar. Past dates are excluded: the calendar can't
+        select them anyway, and publishing them only exposes the listing's
+        full viewing history to anonymous visitors. Tokens that don't parse
+        as ISO dates are skipped for the same reason ``book()`` never
+        matches them.
+        """
+        today = today or datetime.date.today()
+        dates = self.load().get(property_id, set())
+        return sorted(token for token in dates if not self._is_past(token, today))
+
+    @staticmethod
+    def _is_past(token: str, today: datetime.date) -> bool:
+        # Unparseable tokens count as "past" so they're filtered from the
+        # public view and pruned on the next write rather than lingering.
+        try:
+            return datetime.date.fromisoformat(token) < today
+        except ValueError:
+            return True
+
+    @classmethod
+    def _prune_past_dates(cls, appointments: dict[str, set[str]], today: datetime.date) -> None:
+        for property_id in list(appointments):
+            remaining = {token for token in appointments[property_id] if not cls._is_past(token, today)}
+            if remaining:
+                appointments[property_id] = remaining
+            else:
+                del appointments[property_id]

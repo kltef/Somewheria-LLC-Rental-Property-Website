@@ -320,6 +320,23 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertIn(b"ADA accessible", response.data)
         self.assertIn(b"Yes", response.data)
 
+    def test_property_details_omits_past_booked_dates(self):
+        # Only upcoming bookings are needed to grey out the calendar; the
+        # listing's past viewing history must not be published to anonymous
+        # visitors in the page's ``bookedDates`` JSON.
+        self.seed_property()
+        today = datetime.date.today()
+        past = (today - datetime.timedelta(days=30)).isoformat()
+        future = (today + datetime.timedelta(days=10)).isoformat()
+        with patch.object(
+            self.services.appointments, "load", return_value={"prop-1": {past, future}}
+        ):
+            response = self.client.get("/property/prop-1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(future.encode(), response.data)
+        self.assertNotIn(past.encode(), response.data)
+
     def test_property_details_returns_404_when_property_missing(self):
         # Not in cache AND the direct fetch finds nothing -> 404.
         with patch.object(self.services.properties, "fetch_property_record", return_value=None):

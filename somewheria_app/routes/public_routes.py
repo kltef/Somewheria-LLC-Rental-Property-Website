@@ -181,8 +181,7 @@ def property_details(uuid):
     if not property_info:
         return "Property not found", 404
 
-    appointments = services.appointments.load()
-    booked_dates = sorted(list(appointments.get(uuid, set())))
+    booked_dates = services.appointments.upcoming_booked_dates(uuid)
     nowdate = datetime.date.today().strftime("%Y-%m-%d")
     normalized = services.properties.normalize_property(property_info)
     # Use the listing's own thumbnail as the social-share image when it's a
