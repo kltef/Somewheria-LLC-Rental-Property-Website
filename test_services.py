@@ -4617,6 +4617,27 @@ class TicketCreateSurfacesSaveFailureTestCase(unittest.TestCase):
         self.assertEqual(ticket["title"], "Leaky faucet")
         self.notifications.log_site_change.assert_called_once()
 
+    def test_create_ticket_keeps_valid_property_id(self):
+        payload = self._payload()
+        payload.update(property_id="prop-1_A", property_name="Maple House")
+        ticket = self.service.create_ticket(payload, "renter@example.com")
+        self.assertEqual(ticket["property_id"], "prop-1_A")
+        self.assertEqual(ticket["property_name"], "Maple House")
+
+    def test_create_ticket_drops_malformed_property_id(self):
+        # The unauthenticated form POST controls property_id. Junk ids must
+        # not be persisted, and an over-long id must not be silently
+        # truncated into a different (possibly real) id.
+        for bad in ("<script>", "prop\n1", "a/b", "x" * 65, "prop 1", 42, ["p"]):
+            with self.subTest(bad=bad):
+                payload = self._payload()
+                payload.update(property_id=bad, property_name="Ghost")
+                ticket = self.service.create_ticket(payload, "renter@example.com")
+                self.assertEqual(ticket["property_id"], "")
+                self.assertEqual(ticket["property_name"], "")
+                stored = self.service.get_ticket(ticket["id"])
+                self.assertEqual(stored["property_id"], "")
+
 
 class TicketAddNoteSurfacesSaveFailureTestCase(unittest.TestCase):
     """Regression: a silent ``_save`` failure inside ``add_note`` must not

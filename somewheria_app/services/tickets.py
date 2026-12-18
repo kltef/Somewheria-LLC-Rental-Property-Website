@@ -26,6 +26,7 @@ from .properties import (
     MAX_IMAGE_PIXELS,
     UploadValidationError,
     _ensure_safe_image_dimensions,
+    is_valid_property_id,
 )
 from .timeutil import utcnow_iso
 from .validation import is_valid_email
@@ -347,8 +348,23 @@ class TicketService:
 
         submitter_name = (payload.get("submitter_name") or "").strip()[:MAX_NAME_LEN]
         contact = (payload.get("contact") or "").strip()[:MAX_CONTACT_LEN]
-        property_id = (payload.get("property_id") or "").strip()[:64]
-        property_name = (payload.get("property_name") or "").strip()[:MAX_NAME_LEN]
+        # The property picker is optional and the POST is unauthenticated, so
+        # ``property_id`` is attacker-controlled. Only keep it when it has the
+        # same shape as a real upstream id (``is_valid_property_id``); anything
+        # else — markup, CR/LF, a >64-char string the old ``[:64]`` slice
+        # silently truncated into a *different* id — is dropped and the ticket
+        # is stored as "property not specified" rather than pinned to a junk
+        # id. The name is dropped with it: it was looked up by that id, so it
+        # can't describe a property we refused to record.
+        raw_property_id = payload.get("property_id")
+        raw_property_id = raw_property_id.strip() if isinstance(raw_property_id, str) else ""
+        if raw_property_id and is_valid_property_id(raw_property_id):
+            property_id = raw_property_id
+            raw_name = payload.get("property_name")
+            property_name = (raw_name if isinstance(raw_name, str) else "").strip()[:MAX_NAME_LEN]
+        else:
+            property_id = ""
+            property_name = ""
         # Opt-in to email updates. Default to True when the submitter has an
         # email we can actually reach; otherwise default to False.
         email_updates = bool(payload.get("email_updates")) if "email_updates" in payload else bool(submitter_email)
