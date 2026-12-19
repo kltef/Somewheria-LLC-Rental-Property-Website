@@ -401,6 +401,90 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         # already stamped ``_last_refresh_monotonic`` and so coalesced.
         self.assertEqual(fetch_mock.call_count, 1)
 
+    def test_forced_refresh_bypasses_coalesce_window(self):
+        # An admin mutation (create / update / image upload) that lands
+        # within REFRESH_COALESCE_SECONDS of a completed refresh used to be
+        # coalesced away, leaving /manage-listings showing the pre-edit
+        # record. A forced trigger must fetch regardless of the window.
+        self.service.cache = [{"id": "prop-1", "name": "Old"}]
+        with patch.object(
+            self.service, "fetch_all_properties",
+            side_effect=[[{"id": "prop-1", "name": "Old"}], [{"id": "prop-1", "name": "Edited"}]],
+        ) as fetch_mock:
+            self.service.refresh_cache()
+            self.service.trigger_background_refresh("admin@example.com", force=True)
+
+        self.assertEqual(fetch_mock.call_count, 2)
+        self.assertEqual(self.service.cache, [{"id": "prop-1", "name": "Edited"}])
+        self.assertFalse(self.service._background_refresh_active)
+        self.assertFalse(self.service._forced_refresh_pending)
+
+    def test_unforced_trigger_still_coalesces_within_window(self):
+        # The public /for-rent-refresh.json path must keep coalescing.
+        with patch.object(
+            self.service, "fetch_all_properties", return_value=[{"id": "prop-1"}]
+        ) as fetch_mock:
+            self.service.refresh_cache()
+            self.service.trigger_background_refresh("anonymous")
+
+        self.assertEqual(fetch_mock.call_count, 1)
+
+    def test_forced_trigger_during_in_flight_refresh_runs_another_pass(self):
+        # The in-flight refresh's upstream fetch may predate the admin's
+        # write, so its result does NOT cover the mutation. A forced trigger
+        # arriving mid-fetch must cause the worker to run one more fetch
+        # before releasing the in-flight flag.
+        import threading
+
+        self.service.cache = [{"id": "prop-1", "name": "Old"}]
+        fetch_started = threading.Event()
+        release_first = threading.Event()
+        calls = []
+
+        def fetch():
+            calls.append(1)
+            if len(calls) == 1:
+                fetch_started.set()
+                release_first.wait(timeout=5)
+                return [{"id": "prop-1", "name": "Old"}]
+            return [{"id": "prop-1", "name": "Edited"}]
+
+        os.environ.pop("DISABLE_BACKGROUND_THREADS", None)
+        try:
+            with patch.object(self.service, "fetch_all_properties", side_effect=fetch):
+                self.service.trigger_background_refresh("anonymous")
+                self.assertTrue(fetch_started.wait(timeout=5))
+                # Admin write lands upstream while the first fetch is running.
+                with patch(
+                    "somewheria_app.services.properties.threading.Thread"
+                ) as thread_ctor:
+                    self.service.trigger_background_refresh("admin@example.com", force=True)
+                # No second worker is spawned; the running one picks it up.
+                thread_ctor.assert_not_called()
+                release_first.set()
+                for _ in range(500):
+                    with self.service._background_refresh_flag_lock:
+                        if not self.service._background_refresh_active:
+                            break
+                    threading.Event().wait(0.01)
+        finally:
+            os.environ["DISABLE_BACKGROUND_THREADS"] = "1"
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.service.cache, [{"id": "prop-1", "name": "Edited"}])
+        self.assertFalse(self.service._background_refresh_active)
+        self.assertFalse(self.service._forced_refresh_pending)
+
+    def test_forced_refresh_failure_releases_in_flight_flag(self):
+        with patch.object(
+            self.service, "fetch_all_properties", side_effect=RuntimeError("down")
+        ) as fetch_mock:
+            self.service.trigger_background_refresh("admin@example.com", force=True)
+
+        fetch_mock.assert_called_once()
+        self.assertFalse(self.service._background_refresh_active)
+        self.assertFalse(self.service._forced_refresh_pending)
+
     def test_build_change_log_reports_added_removed_and_changed_items(self):
         change_log = self.service._build_change_log(
             [{"id": "prop-1", "name": "Old"}, {"id": "prop-2", "rent": "1000"}],
@@ -827,7 +911,7 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
 
         self.assertEqual(new_id, "prop-77")
         self.notifications.log_site_change.assert_called_once()
-        trigger_mock.assert_called_once_with("admin@example.com")
+        trigger_mock.assert_called_once_with("admin@example.com", force=True)
 
     def test_create_property_returns_empty_id_when_response_is_not_a_dict(self):
         # Upstream sometimes returns a JSON list, scalar, or null body; the old
@@ -916,7 +1000,7 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         self.assertTrue(put_mock.call_args.kwargs["json"]["pets_allowed"])
         self.assertEqual(put_mock.call_args.kwargs["json"]["included_amenities"], ["Parking", "Garden", "Storage"])
         self.notifications.log_site_change.assert_called_once()
-        trigger_mock.assert_called_once_with("admin@example.com")
+        trigger_mock.assert_called_once_with("admin@example.com", force=True)
 
     def test_update_property_raises_when_property_is_missing(self):
         form = SimpleNamespace(get=lambda _key, default=None: default, getlist=lambda _key: [])
@@ -952,7 +1036,7 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
             ["/static/uploads/prop-1_abc123.png"]
         )
         self.notifications.log_site_change.assert_called_once()
-        trigger_mock.assert_called_once_with("admin@example.com")
+        trigger_mock.assert_called_once_with("admin@example.com", force=True)
 
     def test_upload_image_raises_for_invalid_image_content(self):
         class UploadedFile:

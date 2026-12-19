@@ -271,6 +271,13 @@ class PropertyService:
         # other call sites from observing the flag.
         self._background_refresh_flag_lock = threading.Lock()
         self._background_refresh_active = False
+        # Set (under ``_background_refresh_flag_lock``) by a
+        # ``trigger_background_refresh(force=True)`` call — i.e. an admin
+        # mutation that just wrote upstream — and consumed by the worker in
+        # ``_refresh_with_change_log``. Lets a mutation that lands while a
+        # refresh is already in flight (whose upstream fetch may predate the
+        # write) schedule one more pass instead of being silently dropped.
+        self._forced_refresh_pending = False
         # Lightweight upstream-API health, surfaced on the admin status page.
         # Guarded by ``_refresh_lock`` (only written inside refresh_cache).
         self._last_success_at = None      # wall-clock of last successful refresh
@@ -406,7 +413,28 @@ class PropertyService:
             serialized.append(item)
         return serialized
 
-    def trigger_background_refresh(self, actor_email: str = "anonymous") -> None:
+    def trigger_background_refresh(self, actor_email: str = "anonymous", *, force: bool = False) -> None:
+        # ``force=True`` is for callers that have just mutated the upstream
+        # record (create / update / image upload) and therefore need the
+        # cache to reflect a fetch that STARTED after their write. Plain
+        # coalescing is wrong for them on two counts:
+        #
+        #   * if a refresh is already in flight, its upstream fetch may have
+        #     been issued before the write landed, so "the running thread's
+        #     result covers everyone" is false — the edit is dropped and the
+        #     cache keeps serving the pre-edit listing;
+        #   * if a refresh completed within ``REFRESH_COALESCE_SECONDS``,
+        #     ``_refresh_with_change_log`` skipped its fanout outright.
+        #
+        # Either way ``/manage-listings`` (where ``save_edit`` redirects, and
+        # which reads the cache without refreshing) and a follow-up
+        # ``update_property`` (which builds its PUT from the cached record)
+        # saw stale data until some unrelated ``/for-rent`` hit. A forced
+        # request records itself in ``_forced_refresh_pending``; the worker
+        # bypasses the coalesce window for it and, if it arrived mid-fetch,
+        # runs one more pass before releasing the in-flight flag. Unforced
+        # callers (the public ``/for-rent-refresh.json`` endpoint) keep the
+        # existing coalescing so they can't stampede the upstream API.
         # Coalesce: at most one background refresh in flight per process.
         # ``/for-rent-refresh.json`` accepts up to 6 GETs per minute per IP
         # and admin mutations also trigger this path, so without the guard
@@ -417,6 +445,8 @@ class PropertyService:
         # result covers everyone arriving while it's running; subsequent
         # callers can be served from the now-fresh cache.
         with self._background_refresh_flag_lock:
+            if force:
+                self._forced_refresh_pending = True
             if self._background_refresh_active:
                 return
             self._background_refresh_active = True
@@ -492,6 +522,29 @@ class PropertyService:
             )
 
     def _refresh_with_change_log(self, actor_email: str) -> None:
+        # Worker body for ``trigger_background_refresh``. Loops while forced
+        # refresh requests keep arriving so a mutation that landed during a
+        # fetch gets a fetch of its own. The pending check and the in-flight
+        # flag reset happen in the same critical section: a forced trigger
+        # either sees ``_background_refresh_active`` still True (and is
+        # picked up by the next loop pass) or sees it False (and starts its
+        # own worker) — it can never fall between the two.
+        try:
+            while True:
+                with self._background_refresh_flag_lock:
+                    force = self._forced_refresh_pending
+                    self._forced_refresh_pending = False
+                self._refresh_once_with_change_log(actor_email, force=force)
+                with self._background_refresh_flag_lock:
+                    if not self._forced_refresh_pending:
+                        self._background_refresh_active = False
+                        return
+        except BaseException:
+            with self._background_refresh_flag_lock:
+                self._background_refresh_active = False
+            raise
+
+    def _refresh_once_with_change_log(self, actor_email: str, *, force: bool = False) -> None:
         # Serialize with refresh_cache so an admin-triggered refresh and a
         # ``/for-rent`` synchronous refresh can't both fan out upstream
         # in parallel — and so a ``/for-rent`` arriving within the coalesce
@@ -503,7 +556,7 @@ class PropertyService:
         # cost N-fold.
         try:
             with self._refresh_lock:
-                if (
+                if not force and (
                     time.monotonic() - self._last_refresh_monotonic
                     < self.REFRESH_COALESCE_SECONDS
                 ):
@@ -582,9 +635,6 @@ class PropertyService:
                     self._last_refresh_seconds = completed_at - started
         except Exception as exc:
             self.logger.error("On-demand refresh failed: %s", exc)
-        finally:
-            with self._background_refresh_flag_lock:
-                self._background_refresh_active = False
 
     def _build_change_log(self, current_properties: list[dict], latest_properties: list[dict]) -> dict:
         def ids_for(properties):
@@ -1028,7 +1078,7 @@ class PropertyService:
             "property_created",
             {"property_id": new_id, "address": payload.get("address")},
         )
-        self.trigger_background_refresh(actor_email)
+        self.trigger_background_refresh(actor_email, force=True)
         self._safe_zillow_publish("publish_create", {**payload, "id": new_id})
         return new_id
 
@@ -1094,7 +1144,7 @@ class PropertyService:
         )
         response.raise_for_status()
         self.notifications.log_site_change(actor_email, "property_updated", {"property_id": property_id})
-        self.trigger_background_refresh(actor_email)
+        self.trigger_background_refresh(actor_email, force=True)
         self._safe_zillow_publish("publish_update", {**update_payload, "id": property_id})
 
     def hidden_listing_ids(self) -> set[str]:
@@ -1327,7 +1377,7 @@ class PropertyService:
                 absolute_url = uploaded["url"]
         except Exception as exc:
             self.logger.warning("Failed to upload image for property %s upstream: %s", property_id, exc)
-        self.trigger_background_refresh(actor_email)
+        self.trigger_background_refresh(actor_email, force=True)
         self.notifications.notify_image_edit([absolute_url])
         self.notifications.log_site_change(
             actor_email,
