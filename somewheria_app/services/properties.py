@@ -1356,6 +1356,15 @@ class PropertyService:
         # s3://somewheriaweb/{property_id}/), so the processed image bytes
         # are shipped up as base64; the local static/uploads copy is only a
         # fallback while the next cache refresh picks up the S3 URL.
+        #
+        # An upload the upstream did not accept must fail the request. This
+        # block used to log a warning and carry on: the admin got
+        # ``success=True`` and a preview tile, the "image edit" email and the
+        # ``image_added`` change-log entry both fired, and the photo then
+        # vanished on the next cache refresh (listing photos come only from
+        # upstream), leaving an orphaned file in static/uploads. Now the local
+        # copy is removed and ``UpstreamUnavailable`` propagates, so the route
+        # returns an error and the edit page shows its "upload failed" alert.
         try:
             with open(save_path, "rb") as fh:
                 encoded = base64.b64encode(fh.read()).decode("ascii")
@@ -1365,18 +1374,25 @@ class PropertyService:
                 headers=self._write_headers(),
                 timeout=30,
             )
-            # Without raise_for_status() a 4xx/5xx response is silently
-            # swallowed: the local file is saved and the change-log records
-            # a successful "image_added", but the upstream never stores the
-            # photo, so the next cache refresh blanks it from the listing.
-            # Treat the HTTP error like a connection failure and surface a
-            # warning so the operator can investigate.
             assoc_response.raise_for_status()
-            uploaded = assoc_response.json()
-            if isinstance(uploaded, dict) and uploaded.get("url"):
-                absolute_url = uploaded["url"]
         except Exception as exc:
             self.logger.warning("Failed to upload image for property %s upstream: %s", property_id, exc)
+            try:
+                os.unlink(save_path)
+            except OSError:
+                pass
+            raise UpstreamUnavailable(
+                f"Upstream did not accept the image for property {property_id}."
+            ) from exc
+        # A 2xx whose body isn't the expected JSON still means the upstream
+        # stored the photo; only the optional canonical URL is missing, so
+        # fall back to the local URL rather than failing the upload.
+        try:
+            uploaded = assoc_response.json()
+        except ValueError:
+            uploaded = None
+        if isinstance(uploaded, dict) and isinstance(uploaded.get("url"), str) and uploaded["url"]:
+            absolute_url = uploaded["url"]
         self.trigger_background_refresh(actor_email, force=True)
         self.notifications.notify_image_edit([absolute_url])
         self.notifications.log_site_change(

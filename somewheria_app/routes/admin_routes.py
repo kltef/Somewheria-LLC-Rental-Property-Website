@@ -20,7 +20,7 @@ from ..services.auth import (
     role_rank,
 )
 from ..services.console import get_console_logger
-from ..services.properties import BLANK_PROPERTY, UploadValidationError
+from ..services.properties import BLANK_PROPERTY, UploadValidationError, UpstreamUnavailable
 from ..services.registry import get_services
 from ..services.security import rate_limit
 from ..services.timeutil import utcnow_iso
@@ -183,6 +183,15 @@ def upload_image(uuid):
         )
     except UploadValidationError as exc:
         return jsonify(success=False, message=str(exc)), 400
+    except UpstreamUnavailable:
+        # The property API rejected or never received the photo (already
+        # logged by the service, local copy removed). This is an upstream
+        # outage, not a bug in this app, so report it to the uploading admin
+        # as a retryable 502 instead of paging via log_and_notify_error.
+        return jsonify(
+            success=False,
+            message="The listing service could not store this image. Please try again.",
+        ), 502
     except Exception as exc:
         services.notifications.log_and_notify_error(
             "Upload Error", f"Unexpected upload failure for {uuid}: {exc}"
