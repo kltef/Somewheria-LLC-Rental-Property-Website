@@ -18,7 +18,7 @@ from somewheria_app.services.appointments import AppointmentService
 from somewheria_app.services.auth import AuthService, auth_status_payload, current_user_email, renter_required
 from somewheria_app.services.console import set_console_log_level
 from somewheria_app.services.notifications import NotificationService
-from somewheria_app.services.properties import PropertyService, UploadValidationError
+from somewheria_app.services.properties import PropertyService, UploadValidationError, UpstreamUnavailable
 from somewheria_app.services.storage import FileStorageService
 
 
@@ -40,7 +40,7 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         self.service = PropertyService(self.config, self.notifications)
 
     def tearDown(self):
-        for filename in ("prop-1_abc123.png", "prop-1_bad.png", "prop-1_assoc.png", "prop-1_httperr.png"):
+        for filename in ("prop-1_abc123.png", "prop-1_bad.png", "prop-1_assoc.png", "prop-1_httperr.png", "prop-1_nojson.png"):
             file_path = self.upload_dir / filename
             if file_path.exists():
                 file_path.unlink()
@@ -1099,10 +1099,17 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         ), patch.object(self.service.logger, "warning") as warning_mock, patch.object(
             self.service,
             "trigger_background_refresh",
-        ):
-            self.service.upload_image("prop-1", UploadedFile(), "https://example.com", "admin@example.com")
+        ) as trigger_mock:
+            with self.assertRaises(UpstreamUnavailable):
+                self.service.upload_image("prop-1", UploadedFile(), "https://example.com", "admin@example.com")
 
         warning_mock.assert_called_once()
+        # The photo never reached upstream: no orphaned local copy, no
+        # "image added" email / change-log entry, no refresh.
+        self.assertFalse((self.upload_dir / "prop-1_assoc.png").exists())
+        self.notifications.notify_image_edit.assert_not_called()
+        self.notifications.log_site_change.assert_not_called()
+        trigger_mock.assert_not_called()
 
     def test_upload_image_logs_association_http_error(self):
         # A 4xx/5xx upstream response used to be silently ignored because the
@@ -1130,11 +1137,47 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
             self.service,
             "trigger_background_refresh",
         ):
-            self.service.upload_image("prop-1", UploadedFile(), "https://example.com", "admin@example.com")
+            with self.assertRaises(UpstreamUnavailable):
+                self.service.upload_image("prop-1", UploadedFile(), "https://example.com", "admin@example.com")
 
         warning_mock.assert_called_once()
         message = warning_mock.call_args.args[0]
         self.assertIn("Failed to upload image", message)
+        self.assertFalse((self.upload_dir / "prop-1_httperr.png").exists())
+        self.notifications.notify_image_edit.assert_not_called()
+        self.notifications.log_site_change.assert_not_called()
+
+    def test_upload_image_tolerates_non_json_success_body(self):
+        # A 2xx means upstream stored the photo even if the body isn't the
+        # JSON we hoped for; fall back to the local URL instead of failing.
+        file_bytes = io.BytesIO()
+        Image.new("RGB", (16, 9), color="yellow").save(file_bytes, format="PNG")
+        file_payload = file_bytes.getvalue()
+
+        class UploadedFile:
+            filename = "photo.png"
+            stream = io.BytesIO(file_payload)
+
+        ok_response = Mock()
+        ok_response.raise_for_status.return_value = None
+        ok_response.json.side_effect = ValueError("not json")
+
+        with patch("somewheria_app.services.properties.secrets.token_hex", return_value="nojson"), patch(
+            "somewheria_app.services.properties.url_for",
+            return_value="/static/uploads/prop-1_nojson.png",
+        ), patch(
+            "somewheria_app.services.properties.requests.post",
+            return_value=ok_response,
+        ), patch.object(self.service, "trigger_background_refresh"):
+            relative_url = self.service.upload_image(
+                "prop-1", UploadedFile(), "https://example.com", "admin@example.com"
+            )
+
+        self.assertEqual(relative_url, "/static/uploads/prop-1_nojson.png")
+        self.assertTrue((self.upload_dir / "prop-1_nojson.png").exists())
+        self.notifications.notify_image_edit.assert_called_once_with(
+            ["/static/uploads/prop-1_nojson.png"]
+        )
 
 
 class CoverageInfrastructureTestCase(unittest.TestCase):
@@ -2186,6 +2229,20 @@ class CoverageRouteBranchTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["success"])
         upload_mock.assert_called_once()
+
+    def test_upload_image_upstream_failure_returns_502_without_paging(self):
+        self.login_as("admin", email="admin@example.com")
+        data = {"file": (io.BytesIO(b"image"), "photo.png")}
+        with patch.object(
+            self.services.properties,
+            "upload_image",
+            side_effect=UpstreamUnavailable("upstream down"),
+        ), patch.object(self.services.notifications, "log_and_notify_error") as notify_mock:
+            response = self.client.post("/upload-image/prop-1", data=data, content_type="multipart/form-data")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(response.get_json()["success"])
+        notify_mock.assert_not_called()
 
     def test_admin_dashboard_handles_branchy_post_paths(self):
         self.login_as("high_admin", email="owner@example.com")
