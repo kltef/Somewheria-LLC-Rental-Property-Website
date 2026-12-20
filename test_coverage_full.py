@@ -40,7 +40,7 @@ class CoveragePropertyServiceTestCase(unittest.TestCase):
         self.service = PropertyService(self.config, self.notifications)
 
     def tearDown(self):
-        for filename in ("prop-1_abc123.png", "prop-1_bad.png", "prop-1_assoc.png", "prop-1_httperr.png"):
+        for filename in ("prop-1_abc123.png", "prop-1_bad.png", "prop-1_assoc.png", "prop-1_httperr.png", "prop-1_nojson.png"):
             file_path = self.upload_dir / filename
             if file_path.exists():
                 file_path.unlink()
