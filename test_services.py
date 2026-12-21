@@ -15,7 +15,7 @@ from somewheria_app.services.auth import AuthService
 from somewheria_app.services.notifications import NotificationService
 from somewheria_app.services.properties import PropertyService, UploadValidationError
 from somewheria_app.services.storage import FileStorageService
-from somewheria_app.services.validation import is_valid_email
+from somewheria_app.services.validation import is_valid_email, single_line
 
 
 class DummyForm:
@@ -4221,6 +4221,20 @@ class JsonFormatterUtcTimestampTestCase(unittest.TestCase):
         self.assertEqual(entry["timestamp"], expected)
 
 
+class SingleLineTestCase(unittest.TestCase):
+    def test_collapses_every_unicode_line_break_and_whitespace_run(self):
+        self.assertEqual(single_line("  a\r\nb\tc\u2028d\u2029e\x85f\x0bg  ", 50), "a b c d e f g")
+
+    def test_truncates_after_collapsing_and_restrips(self):
+        self.assertEqual(single_line("ab   cd", 3), "ab")
+        self.assertEqual(single_line("\n\n\nabc", 2), "ab")
+
+    def test_non_string_becomes_empty(self):
+        for value in (None, 42, True, ["a"], {"a": 1}):
+            with self.subTest(value=value):
+                self.assertEqual(single_line(value, 10), "")
+
+
 class EmailValidationTestCase(unittest.TestCase):
     def test_accepts_typical_addresses(self):
         for value in (
@@ -4637,6 +4651,28 @@ class TicketCreateSurfacesSaveFailureTestCase(unittest.TestCase):
                 self.assertEqual(ticket["property_name"], "")
                 stored = self.service.get_ticket(ticket["id"])
                 self.assertEqual(stored["property_id"], "")
+
+    def test_create_ticket_flattens_newlines_in_single_line_fields(self):
+        # title / submitter_name / contact are interpolated into the
+        # line-oriented admin email body, and the title becomes the JIRA
+        # summary (which rejects newlines). A crafted POST must not be able
+        # to forge extra "Key: value" lines there.
+        payload = self._payload()
+        payload.update(
+            title="Leak\r\nPriority: emergency",
+            submitter_name="Bob\nContact: attacker@example.com",
+            contact="555\u2028Property: Other",
+        )
+        ticket = self.service.create_ticket(payload, "renter@example.com")
+        self.assertEqual(ticket["title"], "Leak Priority: emergency")
+        self.assertEqual(ticket["submitter_name"], "Bob Contact: attacker@example.com")
+        self.assertEqual(ticket["contact"], "555 Property: Other")
+
+    def test_create_ticket_rejects_whitespace_only_title(self):
+        payload = self._payload()
+        payload.update(title="\n\t \r\n")
+        with self.assertRaises(ValueError):
+            self.service.create_ticket(payload, "renter@example.com")
 
 
 class TicketAddNoteSurfacesSaveFailureTestCase(unittest.TestCase):

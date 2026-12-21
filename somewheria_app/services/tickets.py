@@ -29,7 +29,7 @@ from .properties import (
     is_valid_property_id,
 )
 from .timeutil import utcnow_iso
-from .validation import is_valid_email
+from .validation import is_valid_email, single_line
 
 
 # Extension -> Pillow encoder for re-encoding ticket photos. Keyed on the
@@ -333,7 +333,7 @@ class TicketService:
     # --------------------------------------------------------------- mutate
 
     def create_ticket(self, payload: dict, submitter_email: str) -> dict:
-        title = (payload.get("title") or "").strip()[:MAX_TITLE_LEN]
+        title = single_line(payload.get("title"), MAX_TITLE_LEN)
         description = (payload.get("description") or "").strip()[:MAX_DESCRIPTION_LEN]
         if not title or not description:
             raise ValueError("Title and description are required.")
@@ -346,8 +346,8 @@ class TicketService:
         if priority not in ALLOWED_PRIORITIES:
             priority = "normal"
 
-        submitter_name = (payload.get("submitter_name") or "").strip()[:MAX_NAME_LEN]
-        contact = (payload.get("contact") or "").strip()[:MAX_CONTACT_LEN]
+        submitter_name = single_line(payload.get("submitter_name"), MAX_NAME_LEN)
+        contact = single_line(payload.get("contact"), MAX_CONTACT_LEN)
         # The property picker is optional and the POST is unauthenticated, so
         # ``property_id`` is attacker-controlled. Only keep it when it has the
         # same shape as a real upstream id (``is_valid_property_id``); anything

@@ -692,6 +692,45 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         send_email_async_mock.assert_called_once()
         self.assertIn("Maple House", send_email_async_mock.call_args[0][1])
 
+    def test_schedule_appointment_flattens_newlines_in_name_and_contact(self):
+        # The admin email is a line-oriented "Key: value" body. A hand-rolled
+        # JSON POST with a newline in ``name`` could otherwise forge an extra
+        # "Contact info:" line pointing the admin at an attacker's address.
+        self.seed_property("prop-1", name="Maple House")
+        future_date = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
+        with patch.object(
+            self.services.appointments, "book", return_value=True
+        ), patch.object(self.services.notifications, "send_email_async") as send_mock:
+            response = self.client.post(
+                "/property/prop-1/schedule",
+                json={
+                    "name": "Alex\r\nContact info: attacker@example.com",
+                    "date": future_date,
+                    "contact_method": "email",
+                    "contact_info": "alex@example.com\nFor date: 2099-01-01",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = send_mock.call_args[0][1]
+        self.assertIn("Requested by: Alex Contact info: attacker@example.com\n", body)
+        self.assertIn("Contact info: alex@example.com For date: 2099-01-01\n", body)
+        self.assertEqual(body.count("\nContact info:"), 1)
+        self.assertEqual(body.count("\nFor date:"), 1)
+
+    def test_schedule_appointment_rejects_whitespace_only_name(self):
+        future_date = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
+        response = self.client.post(
+            "/property/prop-1/schedule",
+            json={
+                "name": "\r\n\t",
+                "date": future_date,
+                "contact_method": "email",
+                "contact_info": "alex@example.com",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
     def test_schedule_appointment_falls_back_to_upstream_on_cache_miss(self):
         # Cold-cache path: a visitor reaching /property/<uuid>/schedule without
         # /for-rent first (direct link, bookmark) finds an empty cache, so the
@@ -746,6 +785,20 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
             )
             async_mock.assert_not_called()
             sync_mock.assert_not_called()
+
+    def test_contact_submit_flattens_newlines_in_name(self):
+        with patch.object(self.services.notifications, "send_email_async") as async_mock:
+            response = self.client.post(
+                "/contact",
+                data={
+                    "name": "Jamie\nFrom: ceo@example.com",
+                    "email": "jamie@example.com",
+                    "message": "Hi",
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        body = async_mock.call_args.args[1]
+        self.assertTrue(body.startswith("From: Jamie From: ceo@example.com <jamie@example.com>"))
 
     def test_contact_submit_dispatches_email_off_request_thread(self):
         # send_email blocks up to SMTP_TIMEOUT_SECONDS (30 s); the async

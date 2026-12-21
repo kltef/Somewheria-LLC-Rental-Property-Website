@@ -79,3 +79,28 @@ def is_valid_email(value) -> bool:
     # classes above do not include CR, LF, or any other whitespace, so a
     # trailing newline (or any other dangling byte) now fails closed.
     return _EMAIL_REGEX.fullmatch(value) is not None
+
+
+def single_line(value, max_len: int) -> str:
+    """Collapse ``value`` to one line of plain text, at most ``max_len`` chars.
+
+    For fields that are single-line by design (names, contact info, titles)
+    but arrive from unauthenticated POSTs. A browser ``<input type="text">``
+    never submits a newline, but a hand-rolled request can, and these values
+    are interpolated into line-oriented ``Key: value`` admin email bodies
+    (``Requested by: {name}\\nContact info: ...``). A name like
+    ``"Bob\\nContact info: attacker@example.com"`` would otherwise forge an
+    extra header-looking line in the admin's notification, and a ticket
+    title carrying a newline is rejected outright by JIRA's ``summary``
+    field. ``str.split()`` with no argument splits on every Unicode
+    whitespace run — CR, LF, tab, VT, FF, NEL, U+2028/U+2029 — so joining
+    on a single space flattens all of them. Non-strings become ``""`` so
+    callers' required-field checks reject them cleanly.
+
+    Truncation happens after collapsing so a padded value can't be cut down
+    to only whitespace, and the result is re-stripped in case the cut lands
+    just after a space.
+    """
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:max_len].rstrip()

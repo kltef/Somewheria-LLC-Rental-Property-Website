@@ -11,7 +11,7 @@ from ..services.auth import (
 from ..services.registry import get_services
 from ..services.security import rate_limit
 from ..services.timeutil import utcnow_iso
-from ..services.validation import is_valid_email
+from ..services.validation import is_valid_email, single_line
 
 
 MAX_NAME_LEN = 120
@@ -230,10 +230,10 @@ def schedule_appointment(uuid):
         value = data.get(key)
         return value if isinstance(value, str) else ""
 
-    name = _str_field("name").strip()[:MAX_NAME_LEN]
+    name = single_line(data.get("name"), MAX_NAME_LEN)
     date = _str_field("date").strip()[:MAX_DATE_LEN]
     contact_method = _str_field("contact_method").strip().lower()[:32]
-    contact_info = _str_field("contact_info").strip()[:MAX_CONTACT_LEN]
+    contact_info = single_line(data.get("contact_info"), MAX_CONTACT_LEN)
 
     if not name or not contact_info:
         return jsonify(success=False, error="Name and contact info are required."), 400
@@ -321,7 +321,7 @@ def contact_submit():
     # all. Mirror the appointment flow instead: validate, email the
     # configured recipient, confirm on-page.
     services = get_services()
-    name = (request.form.get("name") or "").strip()[:MAX_NAME_LEN]
+    name = single_line(request.form.get("name"), MAX_NAME_LEN)
     email = (request.form.get("email") or "").strip()[:254]
     message = (request.form.get("message") or "").strip()[:MAX_DESCRIPTION_LEN]
     form = {"name": name, "email": email, "message": message}
@@ -353,7 +353,7 @@ def report_issue_form():
 @rate_limit(limit=3, window_seconds=600)
 def report_issue():
     services = get_services()
-    user_name = (request.form.get("name") or "").strip()[:MAX_NAME_LEN]
+    user_name = single_line(request.form.get("name"), MAX_NAME_LEN)
     issue_description = (request.form.get("description") or "").strip()[:MAX_DESCRIPTION_LEN]
     if not user_name or not issue_description:
         return "Name and description are required fields.", 400
