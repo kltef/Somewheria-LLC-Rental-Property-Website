@@ -24,7 +24,7 @@ from ..services.properties import BLANK_PROPERTY, UploadValidationError, Upstrea
 from ..services.registry import get_services
 from ..services.security import rate_limit
 from ..services.timeutil import utcnow_iso
-from ..services.validation import is_valid_email
+from ..services.validation import is_valid_email, single_line
 
 _logger = get_console_logger("admin")
 
@@ -695,7 +695,7 @@ _MIN_REGISTER_SECONDS = 3
 def register():
     services = get_services()
     if request.method == "POST":
-        name = request.form.get("name", "").strip()[:120]
+        name = single_line(request.form.get("name"), 120)
         email = request.form.get("email", "").strip().lower()[:254]
         reason = request.form.get("reason", "").strip()[:2000]
         if not name or not is_valid_email(email):
