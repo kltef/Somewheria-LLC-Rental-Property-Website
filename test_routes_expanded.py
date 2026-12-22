@@ -563,21 +563,13 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.get_json()["error"], "That date is already booked.")
         send_email_mock.assert_not_called()
 
-    def test_schedule_appointment_returns_409_on_save_failure_without_sending_email(self):
+    def test_schedule_appointment_returns_503_on_save_failure_without_sending_email(self):
         # A save failure inside ``AppointmentService.book`` (ENOSPC, EACCES,
-        # fsync error on the appointments file) used to re-raise straight
-        # through the unauthenticated ``/property/<uuid>/schedule`` POST to
-        # the crash handler's empty 503 — the user got a blank response and
-        # every unique failure fingerprint fanned out an admin crash email.
-        # Worse, if the raise had instead been swallowed at a shallower
-        # level, the "Viewing Appointment Request" email would have fired
-        # for a booking that never persisted — a ghost appointment that
-        # cannot be reproduced after the next restart.
-        #
-        # The surfaced-failure contract now collapses the save-failure
-        # case into the same ``False`` the already-booked path returns, so
-        # the route renders 409 (slightly misleading but strictly better
-        # than a crash) AND the admin email is correctly suppressed.
+        # fsync error on the appointments file) must not crash to the empty
+        # 503, must not fire the "Viewing Appointment Request" email for a
+        # booking that never persisted, and must not tell the visitor the
+        # date is taken — that sent them hunting for other dates that failed
+        # the same way. It returns a JSON 503 asking them to retry.
         future_date = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
         with patch.object(
             self.services.properties, "fetch_live_property_name", return_value="Maple House"
@@ -598,8 +590,11 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.get_json()["error"], "That date is already booked.")
+        self.assertEqual(response.status_code, 503)
+        body = response.get_json()
+        self.assertFalse(body["success"])
+        self.assertNotIn("already booked", body["error"])
+        self.assertIn("try again", body["error"])
         send_email_mock.assert_not_called()
         send_email_async_mock.assert_not_called()
 

@@ -141,24 +141,28 @@ class AppointmentService:
             self.logger.error("Failed to save appointments to %s: %s", path, exc)
             return False
 
-    def book(self, property_id: str, iso_date: str) -> bool:
-        # Returns True when the booking was newly recorded, False when the
-        # date was already taken for that property OR the save failed. Load+
-        # save run under the same lock so a second caller cannot squeeze in
-        # between and produce a double-booking on the same property/date.
-        #
-        # Collapsing the save-failure case into the same ``False`` the
-        # already-booked path returns is intentional: the sole caller
-        # (``schedule_appointment`` in ``routes/public_routes.py``) renders
-        # 409 "already booked" on False and skips the "Viewing Appointment
-        # Request" admin email. On a save failure that's a slightly
-        # misleading user-facing message, but strictly better than the
-        # pre-fix empty-503 crash handler path (which also fanned out an
-        # admin crash email per 10-minute fingerprint), AND the admin email
-        # is correctly suppressed — a "booking requested" notification for
-        # a booking that never persisted would otherwise reach the inbox
-        # and land on the admin's calendar as a ghost appointment. The
-        # failure itself is already logged by ``save()`` for triage.
+    def book(self, property_id: str, iso_date: str) -> bool | None:
+        """Record a booking for ``property_id`` on ``iso_date``.
+
+        Returns:
+          * ``True``  — the booking was newly recorded and is durably on disk.
+          * ``False`` — the date was already taken for that property.
+          * ``None``  — the write failed (ENOSPC / EACCES / fsync error);
+            nothing was persisted. ``save()`` has already logged the cause.
+
+        Load+save run under the same lock so a second caller cannot squeeze in
+        between and produce a double-booking on the same property/date.
+
+        The save-failure case is kept distinct from "already booked" so the
+        sole caller (``schedule_appointment`` in ``routes/public_routes.py``)
+        can tell the visitor to retry instead of claiming the date is taken.
+        An earlier revision collapsed both into ``False``: during a disk
+        problem every date the visitor tried came back "already booked",
+        steering them away from dates that were in fact free. Both non-True
+        results are falsy, so a caller that only checks truthiness still
+        (correctly) suppresses the "Viewing Appointment Request" admin email
+        for a booking that never persisted.
+        """
         with self._lock:
             appointments = self.load()
             booked = appointments.setdefault(property_id, set())
@@ -173,7 +177,7 @@ class AppointmentService:
             # ``/property/<uuid>`` render.
             self._prune_past_dates(appointments, datetime.date.today())
             if not self.save(appointments):
-                return False
+                return None
             return True
 
     def upcoming_booked_dates(self, property_id: str, today: datetime.date | None = None) -> list[str]:
