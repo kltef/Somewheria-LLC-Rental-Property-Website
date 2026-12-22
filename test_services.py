@@ -1486,39 +1486,44 @@ class AppointmentServiceTestCase(unittest.TestCase):
         # EACCES on the parent dir, quota exhaustion) used to re-raise
         # straight through ``book()`` and the unauthenticated
         # ``/property/<uuid>/schedule`` POST to the crash handler's empty
-        # 503. The outer catch now logs the error and returns False so the
-        # route can render a plain "already booked" 409 — strictly better
-        # than a blank response plus a crash email per 10-minute
-        # fingerprint.
+        # 503. The outer catch now logs the error and returns False so
+        # ``book()`` can report the failure and the route can answer with a
+        # JSON "try again" 503 instead of a blank response plus a crash
+        # email per 10-minute fingerprint.
         with patch(
             "somewheria_app.services.appointments.tempfile.mkstemp",
             side_effect=OSError("disk full"),
         ):
             self.assertFalse(self.service.save({"prop-1": {"2030-05-01"}}))
 
-    def test_book_returns_false_when_save_fails(self):
-        # The save-failure path must collapse into the same ``False`` return
-        # the already-booked path uses so ``schedule_appointment`` renders
-        # 409 and (crucially) suppresses the "Viewing Appointment Request"
-        # admin email. Without this, a save failure either (a) re-raised to
-        # the crash handler's empty 503 with a per-fingerprint admin crash
-        # email, or (b) fired the "booking requested" notification for a
-        # booking that never reached disk — the admin would then calendar
-        # a ghost appointment the next process restart cannot reproduce.
+    def test_book_returns_none_when_save_fails(self):
+        # A save failure must come back as ``None`` — distinct from the
+        # ``False`` that means "date already taken" — so the route can tell
+        # the visitor to retry instead of claiming the date is booked. It
+        # must still be falsy so a truthiness check suppresses the
+        # "Viewing Appointment Request" admin email for a booking that
+        # never reached disk.
         with patch.object(self.service, "save", return_value=False):
-            self.assertFalse(self.service.book("prop-1", "2030-05-01"))
+            self.assertIsNone(self.service.book("prop-1", "2030-05-01"))
 
-    def test_book_returns_false_when_save_fails_without_raising(self):
+    def test_book_returns_none_when_save_fails_without_raising(self):
         # Belt-and-suspenders against a regression that lets save()'s
         # exception propagate up through book() — a real ENOSPC on the
-        # os.replace step must surface as a clean ``False`` (not an OSError)
+        # os.replace step must surface as a clean ``None`` (not an OSError)
         # so the unauthenticated schedule POST never reaches the crash
         # handler.
         with patch(
             "somewheria_app.services.appointments.os.replace",
             side_effect=OSError("disk full"),
         ):
-            self.assertFalse(self.service.book("prop-1", "2030-05-01"))
+            self.assertIsNone(self.service.book("prop-1", "2030-05-01"))
+
+    def test_book_after_failed_save_does_not_report_date_taken(self):
+        # The failed write must not leave the date looking booked: once the
+        # disk recovers, the same request succeeds.
+        with patch.object(self.service, "save", return_value=False):
+            self.assertIsNone(self.service.book("prop-1", "2030-05-01"))
+        self.assertTrue(self.service.book("prop-1", "2030-05-01"))
 
     def test_load_ignores_malformed_lines(self):
         self.appointments_path.write_text(

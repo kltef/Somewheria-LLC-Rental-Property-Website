@@ -266,7 +266,17 @@ def schedule_appointment(uuid):
         return jsonify(success=False, error="Property not found."), 404
 
     iso_date = requested_date.isoformat()
-    if not services.appointments.book(uuid, iso_date):
+    booked = services.appointments.book(uuid, iso_date)
+    if booked is None:
+        # The booking could not be written to disk. Say so (503) rather than
+        # reporting the date as taken — a 409 here would send the visitor off
+        # to pick another date that fails the same way. No admin email: the
+        # booking does not exist.
+        return jsonify(
+            success=False,
+            error="We couldn't save your request right now. Please try again shortly.",
+        ), 503
+    if not booked:
         return jsonify(success=False, error="That date is already booked."), 409
 
     message = (
