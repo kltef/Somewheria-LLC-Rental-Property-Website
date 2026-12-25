@@ -1818,6 +1818,61 @@ class CoverageAnalyticsAndFactoryTestCase(unittest.TestCase):
             with client.session_transaction() as flask_session:
                 self.assertEqual(flask_session["user"]["role"], "admin")
 
+    def test_session_role_refresh_logs_out_revoked_user(self):
+        # A user deleted in the admin UI (``revoked`` tombstone) or dropped
+        # from every .env role list resolves to ``guest``. Their existing
+        # session must end on the next request: ``login_required`` only
+        # checks that a session user exists, so merely rewriting the cached
+        # role left ``/manage-listings`` (hidden listings included) and the
+        # ticket pages reachable for the rest of the session lifetime.
+        with patch.dict(os.environ, {"DISABLE_BACKGROUND_THREADS": "1"}, clear=False):
+            app = create_app()
+        app.config.update(TESTING=False, PROPAGATE_EXCEPTIONS=False)
+
+        services = app.extensions["somewheria_services"]
+        with patch.object(services.auth, "get_user_role", return_value="guest"):
+            client = app.test_client()
+            with client.session_transaction() as flask_session:
+                flask_session["user"] = {
+                    "email": "former@example.com",
+                    "name": "Former",
+                    "role": "renter",
+                }
+            response = client.get("/manage-listings")
+
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("/login", response.headers["Location"])
+            with client.session_transaction() as flask_session:
+                self.assertNotIn("user", flask_session)
+
+    def test_session_role_refresh_keeps_session_for_active_role(self):
+        # The logout above must only fire for ``guest``: a user who still
+        # holds a role keeps their session and reaches login-only pages.
+        with patch.dict(os.environ, {"DISABLE_BACKGROUND_THREADS": "1"}, clear=False):
+            app = create_app()
+        app.config.update(TESTING=False, PROPAGATE_EXCEPTIONS=False)
+
+        @app.route("/probe-login")
+        def probe_login():
+            from somewheria_app.services.auth import is_logged_in
+
+            return "in" if is_logged_in() else "out"
+
+        services = app.extensions["somewheria_services"]
+        with patch.object(services.auth, "get_user_role", return_value="renter"):
+            client = app.test_client()
+            with client.session_transaction() as flask_session:
+                flask_session["user"] = {
+                    "email": "renter@example.com",
+                    "name": "Renter",
+                    "role": "renter",
+                }
+            response = client.get("/probe-login")
+
+            self.assertEqual(response.data, b"in")
+            with client.session_transaction() as flask_session:
+                self.assertEqual(flask_session["user"]["role"], "renter")
+
     def test_session_role_refresh_survives_non_dict_session_user(self):
         # ``login_user`` only ever writes a dict under ``session["user"]``,
         # but a legacy session issued by a pre-dataclass build — or a

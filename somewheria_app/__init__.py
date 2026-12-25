@@ -186,6 +186,24 @@ def create_app() -> Flask:
                 exc,
             )
             return
+        # A user whose access was taken away (deleted in the admin UI, which
+        # writes a ``revoked`` tombstone, or dropped from every role list in
+        # .env) now resolves to ``guest``. Rewriting the cached role alone is
+        # not enough: ``login_required`` only checks that a session user
+        # exists, so a demoted-to-guest session kept reaching every
+        # login-only page — ``/manage-listings`` (which renders hidden
+        # listings and their ids), ``/tickets``, ``/tickets/new`` prefilled
+        # with their identity — for the rest of the 8-hour session. The
+        # OAuth callback never admits a ``guest`` in the first place, so no
+        # legitimate session holds that role: end it, exactly as /logout
+        # does, and the request continues as anonymous.
+        if role == "guest":
+            app.logger.info(
+                "Ending session for %r: account no longer has a role",
+                user.get("email"),
+            )
+            session.clear()
+            return
         if user.get("role") != role:
             user["role"] = role
             session["user"] = user
