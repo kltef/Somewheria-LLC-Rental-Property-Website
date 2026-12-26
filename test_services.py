@@ -4839,6 +4839,27 @@ class TicketUpdateSurfacesSaveFailureTestCase(unittest.TestCase):
         self.assertEqual(ticket["status"], "in_progress")
         self.notifications.log_site_change.assert_called_once()
 
+    def test_update_ticket_flattens_newlines_in_assignee(self):
+        # The assignee lands in the renter's "Assigned to: ..." update email;
+        # an embedded newline must not forge a second "Status: ..." line.
+        with patch.object(self.service, "_enqueue_email") as enqueue:
+            ticket = self.service.update_ticket(
+                "t1",
+                {"assigned_to": "Bob\r\nStatus: closed"},
+                "admin@example.com",
+            )
+        self.assertEqual(ticket["assigned_to"], "bob status: closed")
+        enqueue.assert_called_once()
+        body = enqueue.call_args.args[1]
+        self.assertIn("Assigned to: bob status: closed", body)
+        self.assertNotIn("\nStatus: closed", body)
+
+    def test_update_ticket_non_string_assignee_becomes_unassigned(self):
+        ticket = self.service.update_ticket(
+            "t1", {"assigned_to": 42}, "admin@example.com"
+        )
+        self.assertEqual(ticket["assigned_to"], "")
+
 
 class TicketSetEmailUpdatesSurfacesSaveFailureTestCase(unittest.TestCase):
     """Regression: a silent ``_save`` failure inside ``set_email_updates`` must

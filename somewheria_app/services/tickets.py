@@ -754,7 +754,16 @@ class TicketService:
                         changed["priority"] = priority
 
                 if "assigned_to" in updates:
-                    assignee = (updates.get("assigned_to") or "").strip().lower()[:254]
+                    # ``single_line`` like every other single-line ticket
+                    # field (title, submitter_name, contact — PR #249). The
+                    # assignee is interpolated into the line-oriented
+                    # "Assigned to: ..." update email sent to the renter, so
+                    # an embedded CR/LF (a value pasted from a spreadsheet
+                    # cell or a hand-rolled POST) would otherwise forge extra
+                    # "Status: ..." -looking lines in that email. Non-strings
+                    # collapse to "" (unassigned) instead of AttributeError-ing
+                    # on ``.strip()`` for a non-form caller.
+                    assignee = single_line(updates.get("assigned_to"), 254).lower()
                     if assignee != ticket.get("assigned_to"):
                         ticket["assigned_to"] = assignee
                         changed["assigned_to"] = assignee
