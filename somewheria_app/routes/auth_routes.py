@@ -218,6 +218,11 @@ def google_callback():
                 ),
                 401,
             )
+        # Every refusal below answers 401, like the non-domain and
+        # unverified-email refusals above. These two used to fall through
+        # with Flask's default 200, so a denied company-domain login showed
+        # up in the request log (``GET /google/callback -> 200``) and to any
+        # status-code-based monitoring as a successful page load.
         if config.authorized_users and user_email not in config.authorized_users and role == "guest":
             services.notifications.log_and_notify_error(
                 "Unauthorized Login Attempt",
@@ -227,7 +232,7 @@ def google_callback():
                 "login.html",
                 title="Login",
                 error="Access denied. Your email is not authorized to use this application.",
-            )
+            ), 401
         if role == "guest":
             services.notifications.log_and_notify_error(
                 "Unauthorized Login Attempt",
@@ -237,19 +242,24 @@ def google_callback():
                 "login.html",
                 title="Login",
                 error="Access denied. Please request an account.",
-            )
+            ), 401
         # Rotate the session id to defend against session fixation.
         session.clear()
         user = services.auth.login_user(id_info)
         services.analytics.record_login(user["email"].lower())
         logger.info("Successful login for %s", user_email)
         return _landing_redirect()
+    # A failed token exchange / id_token verification is a server-side
+    # failure (the admin is paged for it below), so answer 500 rather than
+    # the 200 a bare ``render_template`` return would send.
     except Exception as exc:
         services.notifications.log_and_notify_error(
             "Google OAuth Error",
             f"Google OAuth callback error: {exc}",
         )
-        return render_template("login.html", title="Login", error="Authentication failed. Please try again.")
+        return render_template(
+            "login.html", title="Login", error="Authentication failed. Please try again."
+        ), 500
 
 
 def logout():
