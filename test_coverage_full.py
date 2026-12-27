@@ -2169,9 +2169,38 @@ class CoverageRouteBranchTestCase(unittest.TestCase):
         ), patch.object(self.services.notifications, "log_and_notify_error") as notify_mock:
             response = self.client.get("/google/callback?state=test-state")
 
-        self.assertEqual(response.status_code, 200)
+        # A refusal must not look like a successful page load: same 401 the
+        # non-domain and unverified-email refusals answer.
+        self.assertEqual(response.status_code, 401)
         self.assertIn(b"Access denied", response.data)
         notify_mock.assert_called_once()
+        with self.client.session_transaction() as sess:
+            self.assertNotIn("user", sess)
+
+    def test_google_callback_rejects_company_user_without_role_when_no_allowlist(self):
+        # With AUTHORIZED_USERS empty, a company-domain account that holds no
+        # role reaches the final ``role == "guest"`` refusal. It used to
+        # answer 200; it must answer 401 and not log the user in.
+        self.configure_google()
+        self._set_oauth_state()
+        self.services.config.authorized_users = []
+        flow = self.make_flow()
+        with patch("somewheria_app.routes.auth_routes.Flow.from_client_config", return_value=flow), patch(
+            "somewheria_app.routes.auth_routes.id_token.verify_oauth2_token",
+            return_value={
+                "sub": "7",
+                "email": "newhire@ekbergproperties.com",
+                "email_verified": True,
+            },
+        ), patch.object(self.services.auth, "get_user_role", return_value="guest"), patch.object(
+            self.services.auth, "login_user"
+        ) as login_mock, patch.object(self.services.notifications, "log_and_notify_error") as notify_mock:
+            response = self.client.get("/google/callback?state=test-state")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertIn(b"Please request an account", response.data)
+        notify_mock.assert_called_once()
+        login_mock.assert_not_called()
 
     def test_google_callback_logs_user_in_when_authorized(self):
         self.configure_google()
@@ -2208,7 +2237,9 @@ class CoverageRouteBranchTestCase(unittest.TestCase):
         ) as notify_mock:
             response = self.client.get("/google/callback?state=test-state")
 
-        self.assertEqual(response.status_code, 200)
+        # A failed token exchange pages the admin; the response status must
+        # say it failed too rather than 200.
+        self.assertEqual(response.status_code, 500)
         self.assertIn(b"Authentication failed", response.data)
         notify_mock.assert_called_once()
 
