@@ -834,15 +834,31 @@ class PropertyService:
         # The details Lambda wraps the record as {"properties": [{...}]};
         # earlier deployments returned the object bare. Accept both, and when
         # the envelope carries several records prefer the one whose id matches.
+        #
+        # The no-match fallback only accepts a record that doesn't carry its
+        # own string id. An earlier revision fell back to the first dict
+        # record unconditionally, so an envelope holding some OTHER
+        # property's record (a Lambda that ignores the path id and scans, an
+        # unknown id answered with the full table) was returned for the
+        # requested id; ``normalize_property`` then overwrote its ``id`` with
+        # the requested one. The result was a cache entry / ``/property/<X>``
+        # page showing property Y's name, rent, and address under X's URL —
+        # and, for the cold-cache direct-fetch path, a real-looking page for
+        # any id-shaped probe. A record that names a different id is the
+        # wrong property: skip it rather than mislabel it.
         records = payload.get("properties")
         if not isinstance(records, list):
             return payload
-        match = next(
-            (r for r in records if isinstance(r, dict) and r.get("id") == property_id),
-            None,
-        )
+        dict_records = [r for r in records if isinstance(r, dict)]
+        match = next((r for r in dict_records if r.get("id") == property_id), None)
         if match is None:
-            match = next((r for r in records if isinstance(r, dict)), None)
+            match = next(
+                (
+                    r for r in dict_records
+                    if not (isinstance(r.get("id"), str) and r.get("id"))
+                ),
+                None,
+            )
         return match
 
     def _write_headers(self) -> dict:
