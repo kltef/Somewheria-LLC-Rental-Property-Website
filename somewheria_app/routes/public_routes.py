@@ -173,6 +173,8 @@ def property_details(uuid):
         # ids don't each cost an outbound API call.
         try:
             property_info = services.properties.fetch_property_record(uuid)
+            if property_info:
+                property_info = services.properties.apply_thumbnail_choice(property_info)
         except Exception as exc:
             services.properties.logger.warning(
                 "Direct fetch failed for property %s: %s", uuid, exc

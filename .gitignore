@@ -26,6 +26,7 @@ pending_registrations.json
 renter_profiles.json
 renter_contracts.json
 user_roles.json
+property_thumbnails.json
 
 # Local uploaded files
 static/uploads/

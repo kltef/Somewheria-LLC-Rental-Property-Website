@@ -135,6 +135,9 @@ class AppConfig:
         # table has no active/status column — deactivation is a presentation
         # concern of this site, not upstream data.
         self.hidden_listings_file = self.base_dir / "hidden_listings.json"
+        # Admin-chosen thumbnail per listing ({property_id: photo URL}).
+        # Stored locally: the upstream API is only read for thumbnails.
+        self.thumbnails_file = self.base_dir / "property_thumbnails.json"
 
     def ensure_directories(self) -> None:
         self.static_dir.mkdir(parents=True, exist_ok=True)
