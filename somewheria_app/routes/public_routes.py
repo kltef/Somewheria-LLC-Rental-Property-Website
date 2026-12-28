@@ -56,13 +56,12 @@ def report_issue_complete():
 
 def for_rent():
     services = get_services()
-    # Refresh property data from upstream on every page load.
-    # Falls back to whatever is in cache if the upstream call fails.
+    # Serve cached listings at once; stale ones are refreshed in the background.
     try:
-        services.properties.refresh_cache()
+        services.properties.refresh_if_stale()
     except Exception as exc:
         services.properties.logger.warning(
-            "Synchronous refresh failed on /for-rent, serving cache: %s", exc
+            "Refresh failed on /for-rent, serving cache: %s", exc
         )
     properties = services.properties.get_visible_properties()
     count = len(properties)
@@ -86,13 +85,12 @@ def for_rent():
 
 def for_rent_json():
     services = get_services()
-    # Refresh property data from upstream on every call.
-    # Falls back to whatever is in cache if the upstream call fails.
+    # Serve cached listings at once; stale ones are refreshed in the background.
     try:
-        services.properties.refresh_cache()
+        services.properties.refresh_if_stale()
     except Exception as exc:
         services.properties.logger.warning(
-            "Synchronous refresh failed on /for-rent.json, serving cache: %s", exc
+            "Refresh failed on /for-rent.json, serving cache: %s", exc
         )
     properties = services.properties.get_visible_properties()
     return jsonify(services.properties.serialize_properties(properties))
@@ -395,7 +393,7 @@ def sitemap():
     # Best-effort refresh so freshly-listed properties appear; fall back to
     # cache (mirrors the /for-rent behavior) rather than failing the sitemap.
     try:
-        services.properties.refresh_cache()
+        services.properties.refresh_if_stale()
     except Exception as exc:
         services.properties.logger.warning("Sitemap refresh failed, using cache: %s", exc)
 

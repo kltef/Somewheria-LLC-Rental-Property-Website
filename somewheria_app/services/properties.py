@@ -252,6 +252,9 @@ class PropertyService:
     # outbound request per hit. /for-rent refreshes the listing on every
     # page load, so in practice the window is usually far fresher.
     LISTED_IDS_TRUST_SECONDS = 300.0
+    # Public pages serve the cached listings immediately; once the cache is
+    # this old, the next visit also starts a background refresh.
+    REFRESH_AFTER_SECONDS = 300.0
 
     def __init__(self, config, notifications, zillow=None, storage=None) -> None:
         self.config = config
@@ -356,6 +359,19 @@ class PropertyService:
                 completed_at = time.monotonic()
                 self._last_refresh_monotonic = completed_at
                 self._last_refresh_seconds = completed_at - started
+
+    def refresh_if_stale(self) -> None:
+        """Make listings available to a public page without making it wait.
+
+        Only an empty cache (fresh process) fetches synchronously, and so can
+        raise like ``refresh_cache``.
+        """
+        with self.cache_lock:
+            empty = not self.cache
+        if empty:
+            self.refresh_cache()
+        elif time.monotonic() - self._last_refresh_monotonic >= self.REFRESH_AFTER_SECONDS:
+            self.trigger_background_refresh()
 
     def get_cached_properties(self) -> list[dict]:
         with self.cache_lock:

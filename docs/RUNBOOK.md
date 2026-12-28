@@ -28,7 +28,7 @@ This handler only catches in-process failures. A dead Python process or unreacha
 
 Symptoms: `/for-rent` and `/for-rent.json` slow or empty; `application.log` shows refresh errors from the `properties` logger.
 
-Behavior: `PropertyService.refresh_cache()` is called synchronously on every `/for-rent` and `/for-rent.json` hit. If the upstream call fails, the view falls back to the last successful cache contents — visitors see whatever was cached before the outage rather than an error. The **first request after a process restart** with a dead upstream will see an empty list because the in-memory cache starts empty.
+Behavior: `/for-rent` and `/for-rent.json` serve the in-memory cache and refresh it in the background once it is 5 minutes old; only an empty cache is fetched synchronously. If the upstream call fails, the view falls back to the last successful cache contents — visitors see whatever was cached before the outage rather than an error. The **first request after a process restart** with a dead upstream will see an empty list because the in-memory cache starts empty.
 
 Actions:
 
