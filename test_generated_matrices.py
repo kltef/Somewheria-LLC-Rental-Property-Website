@@ -1,3 +1,4 @@
+import offline_test_env  # noqa: F401  (must precede app imports)
 import copy
 import datetime
 import importlib
