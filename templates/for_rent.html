@@ -158,7 +158,9 @@
   const names = {{ properties|map(attribute='name')|list|tojson }};
   // eslint-disable-next-line
   const addresses = {{ properties|map(attribute='address')|list|tojson }};
-  const mapProperties = ids.map((id, i) => ({ id, name: names[i], address: addresses[i] }));
+  // eslint-disable-next-line
+  const coords = {{ properties|map(attribute='coords', default=false)|list|tojson }};
+  const mapProperties = ids.map((id, i) => ({ id, name: names[i], address: addresses[i], coords: coords[i] }));
   const map = L.map(mapEl).setView([39.5, -98.35], 4); // continental US default
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -234,6 +236,8 @@
   function next() {
     if (i >= mapProperties.length) return;
     const prop = mapProperties[i++];
+    // Known coordinates need no lookup (and override any cached guess).
+    if (prop.coords) { addPin(prop, prop.coords[0], prop.coords[1], false); tick(); next(); return; }
     const addr = (prop.address || '').trim();
     if (!addr || addr === 'N/A') { tick(); next(); return; }
     if (cache[addr] !== undefined) {
