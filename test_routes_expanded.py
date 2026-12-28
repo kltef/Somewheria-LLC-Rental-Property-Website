@@ -2697,6 +2697,21 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn(b"Property not found", response.data)
 
+    def test_edit_listing_offers_no_photo_deletion(self):
+        # The upstream property API has no photo-delete route, so the page
+        # must not offer a control that only pretends to delete.
+        self.login_as("admin")
+        self.seed_property()
+
+        response = self.client.get("/edit-listing/prop-1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"https://example.com/photo1.jpg", response.data)
+        self.assertIn(b"Photos can't be deleted or removed from this page", response.data)
+        self.assertNotIn(b"delete-selected-btn", response.data)
+        self.assertNotIn(b"select-all-btn", response.data)
+        self.assertNotIn(b"photos_to_delete", response.data)
+
     def test_edit_listing_loads_existing_property_for_admin(self):
         self.login_as("admin")
         self.seed_property()

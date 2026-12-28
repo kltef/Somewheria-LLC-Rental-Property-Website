@@ -162,23 +162,12 @@
       <div class="sw-panel mt-6">
         <h3 class="sw-h3">Photos</h3>
         <div class="mt-5">
-        <div class="flex justify-between items-center gap-4 flex-wrap mb-4">
-          <span class="sw-help" style="margin-top:0">Click photos to select or deselect. Selected photos are deleted when you save.</span>
-          <button type="button" id="select-all-btn" class="sw-btn sw-btn-ghost sw-btn-sm">Select All</button>
-        </div>
+        <p class="sw-help mb-4" style="margin-top:0">Photos can't be deleted or removed from this page: the listing service doesn't support it yet.</p>
 
           <div id="photo-grid" class="w-full gap-2 overflow-y-auto overflow-x-hidden rounded grid grid-cols-3 aspect-[3/2] max-h-[420px]" style="scrollbar-width: thin;">
     {% for img in property.photos %}
-      <div class="photo-item relative w-full bg-center bg-no-repeat bg-cover aspect-square rounded-lg cursor-pointer border-2 border-transparent hover:border-blue-400 transition-all" 
-           style="background-image: url('{{ img }}');" 
-           data-image-url="{{ img }}">
-        <div class="absolute top-2 right-2 w-6 h-6 bg-white rounded-full flex items-center justify-center opacity-0 photo-checkbox">
-          <svg class="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-          </svg>
-        </div>
-        <div class="absolute inset-0 bg-black bg-opacity-0 hover:bg-opacity-20 transition-all rounded-lg"></div>
-      </div>
+      <div class="photo-item w-full bg-center bg-no-repeat bg-cover aspect-square rounded-lg"
+           style="background-image: url('{{ img }}');"></div>
     {% endfor %}
   </div>
         
@@ -192,10 +181,6 @@
               Add images
             </button>
           </form>
-
-          <button type="button" id="delete-selected-btn" class="sw-btn sw-btn-danger sw-btn-sm opacity-50" disabled>
-            Delete selected
-          </button>
         </div>
         </div>
       </div>
@@ -208,100 +193,19 @@
   Changes saved.
 </div>
 <script>
-  // Photo management and form submission
+  // Photo upload and form submission
   document.addEventListener('DOMContentLoaded', function() {
     const saveBtn = document.getElementById('save-changes-btn');
     const form = document.getElementById('edit-listing-form');
     const photoGrid = document.getElementById('photo-grid');
-    const selectAllBtn = document.getElementById('select-all-btn');
-    const deleteSelectedBtn = document.getElementById('delete-selected-btn');
     const addImageBtn = document.getElementById('add-image-btn');
     const imageInput = document.getElementById('image-upload-input');
     
-    let selectedPhotos = new Set();
-    
-    // Photo selection functionality
-    function updatePhotoSelection() {
-      const photoItems = document.querySelectorAll('.photo-item');
-      photoItems.forEach(item => {
-        const checkbox = item.querySelector('.photo-checkbox');
-        const imageUrl = item.dataset.imageUrl;
-        
-        if (selectedPhotos.has(imageUrl)) {
-          item.classList.add('border-blue-500', 'bg-blue-50');
-          checkbox.classList.remove('opacity-0');
-        } else {
-          item.classList.remove('border-blue-500', 'bg-blue-50');
-          checkbox.classList.add('opacity-0');
-        }
-      });
-      
-      // Update delete button state
-      deleteSelectedBtn.disabled = selectedPhotos.size === 0;
-      deleteSelectedBtn.classList.toggle('opacity-50', selectedPhotos.size === 0);
-    }
-    
-    // Photo click handler
-    if (photoGrid) {
-      photoGrid.addEventListener('click', function(e) {
-        const photoItem = e.target.closest('.photo-item');
-        if (photoItem) {
-          const imageUrl = photoItem.dataset.imageUrl;
-          if (selectedPhotos.has(imageUrl)) {
-            selectedPhotos.delete(imageUrl);
-          } else {
-            selectedPhotos.add(imageUrl);
-          }
-          updatePhotoSelection();
-        }
-      });
-    }
-    
-    // Select all functionality
-    if (selectAllBtn) {
-      selectAllBtn.addEventListener('click', function() {
-        const photoItems = document.querySelectorAll('.photo-item');
-        if (selectedPhotos.size === photoItems.length) {
-          // Deselect all
-          selectedPhotos.clear();
-          selectAllBtn.textContent = 'Select All';
-        } else {
-          // Select all
-          photoItems.forEach(item => {
-            selectedPhotos.add(item.dataset.imageUrl);
-          });
-          selectAllBtn.textContent = 'Deselect All';
-        }
-        updatePhotoSelection();
-      });
-    }
-    
-    // Delete selected photos
-    if (deleteSelectedBtn) {
-      deleteSelectedBtn.addEventListener('click', function() {
-        if (selectedPhotos.size === 0) return;
-        
-        if (confirm(`Are you sure you want to delete ${selectedPhotos.size} photo(s)?`)) {
-          selectedPhotos.forEach(imageUrl => {
-            const photoItem = document.querySelector(`[data-image-url="${imageUrl}"]`);
-            if (photoItem) {
-              photoItem.remove();
-            }
-          });
-          selectedPhotos.clear();
-          updatePhotoSelection();
-        }
-      });
-    }
-    
-    // Form submission with photo management
+    // Form submission
     if (form && saveBtn) {
       saveBtn.addEventListener('click', function(e) {
         e.preventDefault();
         const formData = new FormData(form);
-        
-        // Add selected photos for deletion
-        formData.append('photos_to_delete', JSON.stringify(Array.from(selectedPhotos)));
         
         fetch(`{{ url_for('save_edit', id=property_id) }}`, {
           method: 'POST',
@@ -342,18 +246,8 @@
               if (data.success && data.new_image_url) {
                 // Add new image to photo grid
                 const div = document.createElement('div');
-                div.className = 'photo-item relative w-full bg-center bg-no-repeat bg-cover aspect-square rounded-lg cursor-pointer border-2 border-transparent hover:border-blue-400 transition-all';
+                div.className = 'photo-item w-full bg-center bg-no-repeat bg-cover aspect-square rounded-lg';
                 div.style.backgroundImage = `url('${data.new_image_url}')`;
-                div.dataset.imageUrl = data.new_image_url;
-                
-                div.innerHTML = `
-                  <div class="absolute top-2 right-2 w-6 h-6 bg-white rounded-full flex items-center justify-center opacity-0 photo-checkbox">
-                    <svg class="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-                    </svg>
-                  </div>
-                  <div class="absolute inset-0 bg-black bg-opacity-0 hover:bg-opacity-20 transition-all rounded-lg"></div>
-                `;
                 
                 photoGrid.appendChild(div);
               } else {
