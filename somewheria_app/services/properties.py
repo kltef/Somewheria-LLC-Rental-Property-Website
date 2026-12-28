@@ -15,6 +15,7 @@ from PIL import Image, ImageOps
 from flask import url_for
 from werkzeug.utils import secure_filename
 
+from .locations import coordinates_for
 from .console import get_console_logger
 
 
@@ -1118,6 +1119,9 @@ class PropertyService:
         if not normalized.get("thumbnail"):
             normalized["thumbnail"] = normalized["photos"][0] if normalized["photos"] else ""
         normalized["tour_url"] = sanitize_tour_url(normalized.get("tour_url", ""))
+        coords = coordinates_for(normalized.get("address"))
+        if coords:
+            normalized["coords"] = coords
         return normalized
 
     def letterbox_to_16_9(self, image: Image.Image) -> Image.Image:
