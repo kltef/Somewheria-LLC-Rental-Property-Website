@@ -2996,7 +2996,9 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(b'id="tour-embed"', response.data)
         self.assertNotIn(b"View 3D tour", response.data)
-        self.assertNotIn(b"<iframe", response.data)
+        # The only frame left is the location map.
+        self.assertEqual(response.data.count(b"<iframe"), 1)
+        self.assertIn(b"https://www.google.com/maps?q=", response.data)
 
     def test_property_details_renders_tour_embed_when_url_present(self):
         self.seed_property(tour_url="https://my.matterport.com/show/?m=abc")
