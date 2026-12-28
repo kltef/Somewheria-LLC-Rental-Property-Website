@@ -40,6 +40,8 @@ You can never modify your own account from the user-management page, and you can
 2. Use the photo upload control. Allowed file types: JPG, JPEG, PNG, GIF, WEBP. Maximum size: 16 MB per file. Very large or extreme-aspect-ratio images are rejected as a safety measure.
 3. The system letterboxes the image at upload time so the displayed aspect ratio is consistent.
 
+Photos can't be deleted or removed from the edit page: the upstream property API has no photo-delete endpoint. To remove a photo, delete its file from the listing's folder in the photo storage bucket (`somewheriaweb/<property id>/`).
+
 ### 3D tours
 
 Each listing can optionally embed one third-party 3D virtual tour (Matterport, Kuula, etc.).
