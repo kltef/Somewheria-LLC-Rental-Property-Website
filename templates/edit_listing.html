@@ -185,12 +185,13 @@
       <div class="sw-panel mt-6">
         <h3 class="sw-h3">Photos</h3>
         <div class="mt-5">
-        <p class="sw-help mb-4" style="margin-top:0">Photos can't be deleted or removed from this page: the listing service doesn't support it yet.</p>
+        <p class="sw-help mb-4" style="margin-top:0">Click photos to select them, then delete. Deleting happens right away.</p>
 
           <div id="photo-grid" class="w-full gap-2 overflow-y-auto overflow-x-hidden rounded grid grid-cols-3 aspect-[3/2] max-h-[420px]" style="scrollbar-width: thin;">
     {% for img in property.photos %}
-      <div class="photo-item w-full bg-center bg-no-repeat bg-cover aspect-square rounded-lg"
-           style="background-image: url('{{ img }}');"></div>
+      <button type="button" class="photo-item w-full bg-center bg-no-repeat bg-cover aspect-square rounded-lg"
+           aria-label="Select photo {{ loop.index }}" aria-pressed="false" data-url="{{ img }}"
+           style="background-image: url('{{ img }}'); border:3px solid transparent;"></button>
     {% endfor %}
   </div>
         
@@ -204,6 +205,9 @@
               Add images
             </button>
           </form>
+          <button type="button" id="delete-selected-btn" class="sw-btn sw-btn-danger sw-btn-sm" disabled>
+            Delete selected
+          </button>
         </div>
         </div>
       </div>
@@ -224,6 +228,44 @@
     const addImageBtn = document.getElementById('add-image-btn');
     const imageInput = document.getElementById('image-upload-input');
     
+    // Photo selection and deletion
+    const deleteBtn = document.getElementById('delete-selected-btn');
+    const selected = () => photoGrid.querySelectorAll('.photo-item[aria-pressed="true"]');
+    if (photoGrid && deleteBtn) {
+      photoGrid.addEventListener('click', function(e) {
+        const item = e.target.closest('.photo-item');
+        if (!item || !item.dataset.url) return;
+        const on = item.getAttribute('aria-pressed') !== 'true';
+        item.setAttribute('aria-pressed', on);
+        item.style.borderColor = on ? 'var(--sw-brass)' : 'transparent';
+        deleteBtn.disabled = selected().length === 0;
+      });
+      deleteBtn.addEventListener('click', async function() {
+        const items = Array.from(selected());
+        if (!items.length || !confirm(`Delete ${items.length} photo(s)?`)) return;
+        deleteBtn.disabled = true;
+        let failed = 0;
+        for (const item of items) {
+          try {
+            const res = await fetch(`{{ url_for('delete_photo', uuid=property_id) if property_id != 'new' else '' }}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ photo_url: item.dataset.url })
+            });
+            if (!(await res.json()).success) throw new Error();
+            item.remove();
+            document.querySelectorAll('.thumbnail-option').forEach(option => {
+              if (option.dataset.url === item.dataset.url) option.remove();
+            });
+          } catch (err) {
+            failed++;
+          }
+        }
+        deleteBtn.disabled = selected().length === 0;
+        if (failed) alert(`${failed} photo(s) could not be deleted.`);
+      });
+    }
+
     // Form submission
     if (form && saveBtn) {
       saveBtn.addEventListener('click', function(e) {

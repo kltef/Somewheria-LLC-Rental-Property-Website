@@ -2698,20 +2698,25 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn(b"Property not found", response.data)
 
-    def test_edit_listing_offers_no_photo_deletion(self):
-        # The upstream property API has no photo-delete route, so the page
-        # must not offer a control that only pretends to delete.
+    def test_edit_listing_offers_photo_deletion(self):
         self.login_as("admin")
         self.seed_property()
 
         response = self.client.get("/edit-listing/prop-1")
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"https://example.com/photo1.jpg", response.data)
-        self.assertIn(b"Photos can't be deleted or removed from this page", response.data)
-        self.assertNotIn(b"delete-selected-btn", response.data)
-        self.assertNotIn(b"select-all-btn", response.data)
-        self.assertNotIn(b"photos_to_delete", response.data)
+        self.assertIn(b"delete-selected-btn", response.data)
+
+    def test_delete_photo_calls_upstream_with_api_path(self):
+        self.seed_property()
+        service = self.app.extensions["somewheria_services"].properties
+        with patch("somewheria_app.services.properties.requests.delete") as delete, \
+                patch.object(service, "trigger_background_refresh"):
+            delete.return_value.status_code = 200
+            service.delete_photo("prop-1", "https://example.com/photo1.jpg", "a@example.com")
+
+        self.assertTrue(delete.call_args.args[0].endswith("/properties/prop-1/photos/photo1.jpg"))
+        self.assertNotIn("https://example.com/photo1.jpg", service.get_property("prop-1")["photos"])
 
     def test_edit_listing_loads_existing_property_for_admin(self):
         self.login_as("admin")

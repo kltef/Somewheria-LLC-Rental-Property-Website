@@ -227,6 +227,30 @@ def set_thumbnail(uuid):
 
 
 @admin_required
+def delete_photo(uuid):
+    services = get_services()
+    payload = request.get_json(silent=True)
+    photo_url = payload.get("photo_url") if isinstance(payload, dict) else None
+    if not isinstance(photo_url, str) or not photo_url:
+        return jsonify(success=False, message="No photo selected."), 400
+    actor_email = (get_current_user() or {}).get("email", "anonymous")
+    try:
+        services.properties.delete_photo(uuid, photo_url, actor_email)
+    except KeyError:
+        return jsonify(success=False, message="Property not found."), 404
+    except UploadValidationError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    except UpstreamUnavailable:
+        return jsonify(success=False, message="The listing service could not delete this photo."), 502
+    except Exception as exc:
+        services.notifications.log_and_notify_error(
+            "Photo Delete Error", f"Failed to delete a photo for {uuid}: {exc}"
+        )
+        return jsonify(success=False, message="Could not delete the photo."), 500
+    return jsonify(success=True)
+
+
+@admin_required
 def image_edit_notify():
     services = get_services()
     # Do NOT accept client-supplied URLs — they could be exfiltration targets
@@ -1561,6 +1585,7 @@ def register_admin_routes(app) -> None:
     app.add_url_rule("/edit-listing/<property_id>", endpoint="edit_listing", view_func=edit_listing)
     app.add_url_rule("/save-edit/<id>", endpoint="save_edit", view_func=save_edit, methods=["POST"])
     app.add_url_rule("/upload-image/<uuid>", endpoint="upload_image", view_func=upload_image, methods=["POST"])
+    app.add_url_rule("/delete-photo/<uuid>", endpoint="delete_photo", view_func=delete_photo, methods=["POST"])
     app.add_url_rule("/set-thumbnail/<uuid>", endpoint="set_thumbnail", view_func=set_thumbnail, methods=["POST"])
     app.add_url_rule(
         "/image-edit-notify",

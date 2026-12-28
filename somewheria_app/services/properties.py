@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from io import BytesIO
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 from PIL import Image, ImageOps
@@ -480,6 +480,40 @@ class PropertyService:
                 item[key] = list(value) if isinstance(value, set) else value
             serialized.append(item)
         return serialized
+
+    def delete_photo(self, property_id: str, photo_url: str, actor_email: str) -> None:
+        if not is_valid_property_id(property_id):
+            raise UploadValidationError("Invalid property id.")
+        property_info = self.get_property(property_id)
+        if not property_info:
+            raise KeyError("Property not found")
+        if photo_url not in property_info.get("photos", []):
+            raise UploadValidationError("That photo is not part of this listing.")
+        name = quote(unquote(_photo_name(photo_url)), safe="")
+        if name in ("", ".", ".."):
+            raise UploadValidationError("That photo cannot be deleted.")
+        try:
+            response = requests.delete(
+                f"{self.config.api_base_url}/properties/{property_id}/photos/{name}",
+                headers=self._write_headers(),
+                timeout=20,
+            )
+            # 404: already gone upstream, which is the state the admin wants.
+            if response.status_code != 404:
+                response.raise_for_status()
+        except Exception as exc:
+            self.logger.warning("Failed to delete photo for property %s upstream: %s", property_id, exc)
+            raise UpstreamUnavailable(f"Upstream did not delete the photo for {property_id}.") from exc
+        with self.cache_lock:
+            for item in self.cache:
+                if item.get("id") == property_id:
+                    item["photos"] = [url for url in item.get("photos", []) if url != photo_url]
+                    if item.get("thumbnail") == photo_url:
+                        item["thumbnail"] = item["photos"][0] if item["photos"] else ""
+        self.trigger_background_refresh(actor_email, force=True)
+        self.notifications.log_site_change(
+            actor_email, "image_deleted", {"property_id": property_id, "image": photo_url}
+        )
 
     def trigger_background_refresh(self, actor_email: str = "anonymous", *, force: bool = False) -> None:
         # ``force=True`` is for callers that have just mutated the upstream
