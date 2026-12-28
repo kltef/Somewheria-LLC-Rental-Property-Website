@@ -21,7 +21,7 @@ Complete reference for every HTTP endpoint exposed by the app. Generated from th
 | GET | `/` | public | Home page. |
 | GET | `/about` | public | About page. |
 | GET | `/contact` | public | Contact page. |
-| GET | `/for-rent` | public | Listings page. **Side effect:** synchronously refreshes the property cache from the upstream AWS API on every request. Falls back to cache contents on upstream failure. |
+| GET | `/for-rent` | public | Listings page. Serves cached listings; a cache older than 5 minutes is refreshed in the background (an empty cache is fetched first). Falls back to cache contents on upstream failure. |
 | GET | `/for-rent.json` | public | JSON list of all cached properties (after the same synchronous refresh as `/for-rent`). |
 | GET | `/property/<uuid>` | public | Property detail page. 404 if `uuid` is not in the cache. |
 | POST | `/property/<uuid>/schedule` | public | Submit a viewing-appointment request for property `uuid`. JSON body, see below. Rate-limited 5 / 10 min per IP. |
