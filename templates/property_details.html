@@ -367,6 +367,7 @@
         <button id="closeCalModal" class="am-x" type="button" aria-label="Close">&times;</button>
       </div>
       <form id="apptForm">
+        {% include "_honeypot.html" %}
         <div class="am-body">
           <div class="sw-field">
             <label class="sw-label" for="apptName">Your name</label>
@@ -615,7 +616,8 @@ document.addEventListener('DOMContentLoaded', function () {
         name: document.getElementById('apptName').value,
         date: dateInput.value,
         contact_method: contactMethod,
-        contact_info: contactInfo.value
+        contact_info: contactInfo.value,
+        website: form.elements.website.value
       };
       fetch('/property/{{ property.id }}/schedule', {
         method: 'POST',

@@ -230,6 +230,8 @@ def schedule_appointment(uuid):
         value = data.get(key)
         return value if isinstance(value, str) else ""
 
+    if data.get("website"):
+        return jsonify(success=True)  # honeypot: look successful, book nothing
     name = single_line(data.get("name"), MAX_NAME_LEN)
     date = _str_field("date").strip()[:MAX_DATE_LEN]
     contact_method = _str_field("contact_method").strip().lower()[:32]
@@ -335,6 +337,8 @@ def contact_submit():
     email = (request.form.get("email") or "").strip()[:254]
     message = (request.form.get("message") or "").strip()[:MAX_DESCRIPTION_LEN]
     form = {"name": name, "email": email, "message": message}
+    if request.form.get("website"):
+        return contact(sent=True)  # honeypot: look successful, send nothing
     if not name or not message or not is_valid_email(email):
         return contact(error="Name, a valid email, and a message are required.", form=form), 400
     # Dispatch off the request thread: send_email blocks up to
@@ -365,6 +369,9 @@ def report_issue():
     services = get_services()
     user_name = single_line(request.form.get("name"), MAX_NAME_LEN)
     issue_description = (request.form.get("description") or "").strip()[:MAX_DESCRIPTION_LEN]
+    if request.form.get("website"):
+        # honeypot: look successful, send nothing
+        return render_template("report_issue.html", title="Report an Issue", confirmation=True)
     if not user_name or not issue_description:
         return "Name and description are required fields.", 400
     # Async: the confirmation template is rendered regardless of delivery, so

@@ -31,6 +31,7 @@
 
   <form action="{{ url_for('contact_submit') }}" method="POST" class="mt-6 sw-panel">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    {% include "_honeypot.html" %}
     <div class="sw-field">
       <label for="contactName" class="sw-label">Your name</label>
       <input type="text" id="contactName" name="name" value="{{ form.name or '' }}" placeholder="First and last name" required class="sw-input" />
