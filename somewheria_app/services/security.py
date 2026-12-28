@@ -137,7 +137,7 @@ _CSP = (
     "font-src 'self' https://fonts.gstatic.com data:; "
     "img-src 'self' data: https: https://*.tile.openstreetmap.org; "
     "connect-src 'self' https://accounts.google.com https://my.matterport.com https://kuula.co https://nominatim.openstreetmap.org; "
-    "frame-src https://accounts.google.com https://my.matterport.com https://kuula.co; "
+    "frame-src https://accounts.google.com https://my.matterport.com https://kuula.co https://www.google.com; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
     "form-action 'self' https://accounts.google.com"

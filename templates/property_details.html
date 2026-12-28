@@ -121,6 +121,8 @@
     box-shadow: 0 8px 24px rgba(18, 28, 21, 0.12); padding: 0.7rem 0.9rem; max-width: 70%;
   }
   #pd .map-card .addr-line { font-size: 0.85rem; font-weight: 600; color: var(--sw-ink); }
+  #pd .map.is-live { min-height: 340px; }
+  #pd .map.is-live .map-card { display: none; } /* Google shows its own address card */
   #pd .map-link { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; margin-top: 0.3rem; }
 
   /* ---- sticky tour-request card ---- */
@@ -319,8 +321,15 @@
 
       <section>
         <h2 class="sw-h3" style="margin-bottom:0.85rem">Location</h2>
-        <div class="map">
-          <span class="map-pin"><svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg></span>
+        <div class="map{% if has_address %} is-live{% endif %}">
+          {% if has_address %}
+            <iframe title="Google map of {{ property.address }}" loading="lazy" allowfullscreen
+                    referrerpolicy="no-referrer-when-downgrade"
+                    src="https://www.google.com/maps?q={{ property.address | urlencode }}&amp;output=embed"
+                    style="position:absolute; inset:0; width:100%; height:100%; border:0;"></iframe>
+          {% else %}
+            <span class="map-pin"><svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg></span>
+          {% endif %}
           <div class="map-card">
             {% if has_address %}
               <div class="addr-line">{{ property.address }}</div>
