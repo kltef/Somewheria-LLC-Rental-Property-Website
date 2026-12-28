@@ -2309,6 +2309,43 @@ class PropertyServiceTestCase(unittest.TestCase):
         ):
             self.assertIsNone(self.service.fetch_property_record("prop-1"))
 
+    def test_unwrap_details_prefers_record_matching_requested_id(self):
+        payload = {"properties": [{"id": "other", "name": "B"}, {"id": "prop-1", "name": "A"}]}
+        record = PropertyService._unwrap_details_payload(payload, "prop-1")
+        self.assertEqual(record["name"], "A")
+
+    def test_unwrap_details_falls_back_to_record_without_id(self):
+        # Legacy envelopes whose records carry no id are still accepted.
+        payload = {"properties": [{"name": "A"}]}
+        record = PropertyService._unwrap_details_payload(payload, "prop-1")
+        self.assertEqual(record, {"name": "A"})
+
+    def test_unwrap_details_rejects_record_naming_a_different_id(self):
+        # An envelope that only holds some other property's record must not
+        # be returned as the requested one — normalize_property would stamp
+        # the requested id onto property "other"'s details.
+        payload = {"properties": [{"id": "other", "name": "B"}, "junk"]}
+        self.assertIsNone(PropertyService._unwrap_details_payload(payload, "prop-1"))
+
+    def test_unwrap_details_returns_bare_payload_unchanged(self):
+        payload = {"id": "prop-1", "name": "A"}
+        self.assertIs(PropertyService._unwrap_details_payload(payload, "prop-1"), payload)
+
+    def test_fetch_property_record_skips_envelope_for_different_property(self):
+        details_response = Mock()
+        details_response.raise_for_status.return_value = None
+        details_response.json.return_value = {
+            "properties": [{"id": "prop-2", "name": "Someone else's house", "rent": 900}]
+        }
+
+        with patch(
+            "somewheria_app.services.properties.requests.get",
+            return_value=details_response,
+        ) as get_mock:
+            self.assertIsNone(self.service.fetch_property_record("prop-1"))
+        # Bail before the photos / thumbnail calls for a record we won't use.
+        self.assertEqual(get_mock.call_count, 1)
+
 
 class NotificationServiceTestCase(unittest.TestCase):
     def setUp(self):
