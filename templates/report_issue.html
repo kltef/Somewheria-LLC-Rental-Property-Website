@@ -17,6 +17,7 @@
 
   <form action="{{ url_for('report_issue') }}" method="POST" class="mt-8 sw-panel">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    {% include "_honeypot.html" %}
     <div class="sw-field">
       <label for="name" class="sw-label">Your name</label>
       <input type="text" id="name" name="name" required class="sw-input" />
