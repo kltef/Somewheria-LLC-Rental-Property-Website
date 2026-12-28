@@ -53,6 +53,10 @@ def migrate(config: AppConfig, *, dry_run: bool = False) -> dict:
     # had hidden.
     hidden = _read_json(config.hidden_listings_file, [])
 
+    thumbnails = _read_json(config.thumbnails_file, {})
+    if not isinstance(thumbnails, dict):
+        thumbnails = {}
+
     counts = {
         "user_roles": len(roles) if isinstance(roles, dict) else 0,
         "pending_registrations": len(pending) if isinstance(pending, list) else 0,
@@ -63,6 +67,7 @@ def migrate(config: AppConfig, *, dry_run: bool = False) -> dict:
         "tickets": len(tickets) if isinstance(tickets, list) else 0,
         "lead_captures": len(leads) if isinstance(leads, list) else 0,
         "hidden_listings": len(hidden) if isinstance(hidden, list) else 0,
+        "property_thumbnails": len(thumbnails),
     }
 
     if dry_run:
@@ -76,6 +81,9 @@ def migrate(config: AppConfig, *, dry_run: bool = False) -> dict:
     storage._save_tickets(tickets if isinstance(tickets, list) else [])
     storage._replace_pending_lead_captures(leads if isinstance(leads, list) else [])
     storage._replace_hidden_listings(hidden if isinstance(hidden, list) else [])
+    for property_id, photo_url in thumbnails.items():
+        if isinstance(photo_url, str) and photo_url:
+            storage.set_thumbnail_choice(property_id, photo_url)
     return counts
 
 

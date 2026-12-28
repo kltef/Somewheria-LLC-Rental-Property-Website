@@ -478,6 +478,20 @@ class FileStorageService:
                 ids = [item for item in ids if item != property_id]
             return self.save_json_file(self.config.hidden_listings_file, ids)
 
+    def get_thumbnail_choices(self) -> dict[str, str]:
+        raw = self.load_json_file(self.config.thumbnails_file, {}, expected_type=dict)
+        return {key: value for key, value in raw.items() if isinstance(value, str) and value}
+
+    def set_thumbnail_choice(self, property_id: str, photo_url: str) -> bool:
+        """Store the chosen thumbnail; an empty ``photo_url`` clears it."""
+        with self.file_lock:
+            choices = self.get_thumbnail_choices()
+            if photo_url:
+                choices[str(property_id)] = photo_url
+            else:
+                choices.pop(str(property_id), None)
+            return self.save_json_file(self.config.thumbnails_file, choices)
+
     def get_renter_contracts(self) -> dict:
         raw = self.load_json_file(self.config.contracts_file, {}, expected_type=dict)
         # Drop non-list values and non-dict contract items defensively.

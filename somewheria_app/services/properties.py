@@ -229,6 +229,12 @@ def canonicalize_amenities(items) -> list[str]:
     return result
 
 
+def _photo_name(url: str) -> str:
+    """File name of a photo URL, ignoring host and query string, so a choice
+    still matches when the same photo is served from a different URL."""
+    return urlparse(url).path.rsplit("/", 1)[-1]
+
+
 class PropertyService:
     # Concurrent /for-rent and /for-rent.json hits each used to fire their
     # own upstream fanout (one ID listing + per-property detail/photos), so
@@ -353,7 +359,50 @@ class PropertyService:
 
     def get_cached_properties(self) -> list[dict]:
         with self.cache_lock:
-            return copy.deepcopy(self.cache)
+            properties = copy.deepcopy(self.cache)
+        choices = self._thumbnail_choices()
+        return [self.apply_thumbnail_choice(item, choices) for item in properties]
+
+    def _thumbnail_choices(self) -> dict:
+        if self.storage is None:
+            return {}
+        choices = self.storage.get_thumbnail_choices()
+        return choices if isinstance(choices, dict) else {}
+
+    def apply_thumbnail_choice(self, property_info: dict, choices: dict | None = None) -> dict:
+        """Apply the admin's chosen thumbnail to a copy of a property record.
+
+        The chosen photo also moves to the front of ``photos`` so the detail
+        page's gallery opens on it. A choice whose photo no longer exists is
+        ignored, leaving the upstream thumbnail in place.
+        """
+        if choices is None:
+            choices = self._thumbnail_choices()
+        chosen = choices.get(property_info.get("id"))
+        if not chosen:
+            return property_info
+        photos = property_info.get("photos") or []
+        name = _photo_name(chosen)
+        match = next((url for url in photos if _photo_name(url) == name), None)
+        if match:
+            property_info["thumbnail"] = match
+            property_info["photos"] = [match] + [url for url in photos if url != match]
+        return property_info
+
+    def set_thumbnail(self, property_id: str, photo_url: str, actor_email: str) -> None:
+        property_info = self.get_property(property_id)
+        if not property_info:
+            raise KeyError("Property not found")
+        if photo_url not in property_info.get("photos", []):
+            raise UploadValidationError("That photo is not part of this listing.")
+        self._save_thumbnail_choice(property_id, photo_url, actor_email)
+
+    def _save_thumbnail_choice(self, property_id: str, photo_url: str, actor_email: str) -> None:
+        if self.storage is None or not self.storage.set_thumbnail_choice(property_id, photo_url):
+            raise RuntimeError(f"Failed to save the thumbnail for {property_id}.")
+        self.notifications.log_site_change(
+            actor_email, "thumbnail_changed", {"property_id": property_id, "image": photo_url}
+        )
 
     def property_count(self) -> int:
         # Callers that only need the length (admin status/dashboard metrics)
@@ -387,8 +436,11 @@ class PropertyService:
         with self.cache_lock:
             for property_info in self.cache:
                 if property_info.get("id") == property_id:
-                    return copy.deepcopy(property_info)
-        return None
+                    found = copy.deepcopy(property_info)
+                    break
+            else:
+                return None
+        return self.apply_thumbnail_choice(found)
 
     def get_property_name(self, property_id: str) -> str | None:
         # Callers that only need the display name (ticket submissions labeling
@@ -1284,6 +1336,9 @@ class PropertyService:
                         "future upstream UUID collision."
                     ),
                 )
+        if self.storage is not None:
+            # Best effort: a leftover choice for a deleted listing is inert.
+            self.storage.set_thumbnail_choice(property_id, "")
         self.notifications.log_site_change(actor_email, "property_deleted", {"property_id": property_id})
         self._safe_zillow_publish("publish_delete", property_id)
 
@@ -1314,7 +1369,15 @@ class PropertyService:
         )
         self._safe_zillow_publish("publish_for_sale_toggle", property_id, new_status)
 
-    def upload_image(self, property_id: str, uploaded_file, url_root: str, actor_email: str) -> str:
+    def upload_image(
+        self,
+        property_id: str,
+        uploaded_file,
+        url_root: str,
+        actor_email: str,
+        *,
+        set_as_thumbnail: bool = False,
+    ) -> str:
         if not is_valid_property_id(property_id):
             raise UploadValidationError("Invalid property id.")
 
@@ -1409,6 +1472,15 @@ class PropertyService:
             uploaded = None
         if isinstance(uploaded, dict) and isinstance(uploaded.get("url"), str) and uploaded["url"]:
             absolute_url = uploaded["url"]
+        if set_as_thumbnail:
+            # Add the photo to the cache now so the new thumbnail shows
+            # without waiting for the refresh below.
+            with self.cache_lock:
+                for item in self.cache:
+                    if item.get("id") == property_id:
+                        item["photos"] = [*item.get("photos", []), absolute_url]
+                        break
+            self._save_thumbnail_choice(property_id, absolute_url, actor_email)
         self.trigger_background_refresh(actor_email, force=True)
         self.notifications.notify_image_edit([absolute_url])
         self.notifications.log_site_change(

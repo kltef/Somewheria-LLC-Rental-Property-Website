@@ -20,6 +20,8 @@ Schema overview
 - ``lead_captures(email TEXT PRIMARY KEY, payload TEXT NOT NULL)``
 - ``hidden_listings(property_id TEXT PRIMARY KEY)`` — listings deactivated by
   an admin (hidden from the public site, kept upstream).
+- ``property_thumbnails(property_id TEXT PRIMARY KEY, photo_url TEXT)`` —
+  admin-chosen listing thumbnails.
 
 Tickets and registrations keep their full dict in a JSON ``payload`` column to
 match the existing flexible shape; promotion to typed columns can come later
@@ -37,6 +39,12 @@ from typing import Iterator
 
 
 SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS property_thumbnails (
+        property_id TEXT PRIMARY KEY,
+        photo_url   TEXT NOT NULL
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS user_roles (
         email TEXT PRIMARY KEY,

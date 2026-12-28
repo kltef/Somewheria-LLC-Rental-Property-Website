@@ -159,6 +159,29 @@
         </div>
         </div>
       </div>
+      {% if property_id != 'new' %}
+      <div class="sw-panel mt-6">
+        <h3 class="sw-h3">Thumbnail</h3>
+        <div class="mt-5">
+          <span class="sw-help" style="margin-top:0">The cover photo shown on the website. Click a photo or upload a new one. It saves right away.</span>
+          <img id="thumbnail-preview" src="{{ property.thumbnail }}" alt="Current thumbnail"
+               class="rounded-lg mt-3" style="width:100%;max-width:320px;aspect-ratio:16/9;object-fit:cover;{% if not property.thumbnail %}display:none;{% endif %}">
+          <div id="thumbnail-gallery" class="grid grid-cols-3 gap-2 mt-3" style="max-height:260px;overflow-y:auto;">
+            {% for img in property.photos %}
+            <button type="button" class="thumbnail-option rounded-lg" data-url="{{ img }}"
+                    aria-label="Use photo {{ loop.index }} as thumbnail"
+                    aria-pressed="{{ 'true' if img == property.thumbnail else 'false' }}"
+                    style="padding:0;overflow:hidden;border:3px solid {{ 'var(--sw-brass)' if img == property.thumbnail else 'transparent' }};">
+              <img src="{{ img }}" alt="" loading="lazy" style="display:block;width:100%;aspect-ratio:16/9;object-fit:cover;">
+            </button>
+            {% endfor %}
+          </div>
+          <input type="file" id="thumbnail-upload-input" accept=".jpg,.jpeg,.png,.gif,.webp" style="display:none;">
+          <button type="button" id="thumbnail-upload-btn" class="sw-btn sw-btn-ghost sw-btn-sm mt-3">Upload thumbnail</button>
+          <p id="thumbnail-status" class="sw-help" aria-live="polite"></p>
+        </div>
+      </div>
+      {% endif %}
       <div class="sw-panel mt-6">
         <h3 class="sw-h3">Photos</h3>
         <div class="mt-5">
@@ -262,6 +285,75 @@
         }
       });
     }
+  });
+
+  // Thumbnail picker
+  document.addEventListener('DOMContentLoaded', function() {
+    const gallery = document.getElementById('thumbnail-gallery');
+    if (!gallery) return;
+    const preview = document.getElementById('thumbnail-preview');
+    const status = document.getElementById('thumbnail-status');
+    const uploadBtn = document.getElementById('thumbnail-upload-btn');
+    const uploadInput = document.getElementById('thumbnail-upload-input');
+
+    function markSelected(selected) {
+      gallery.querySelectorAll('.thumbnail-option').forEach(option => {
+        const on = option === selected;
+        option.setAttribute('aria-pressed', on);
+        option.style.borderColor = on ? 'var(--sw-brass)' : 'transparent';
+      });
+      preview.src = selected.dataset.url;
+      preview.style.display = '';
+      status.textContent = 'Thumbnail updated.';
+    }
+
+    function send(url, options) {
+      status.textContent = 'Saving...';
+      return fetch(url, options).then(res => res.json()).then(data => {
+        if (!data.success) throw new Error(data.message || 'Request failed.');
+        return data;
+      });
+    }
+
+    function fail(err) {
+      status.textContent = 'Thumbnail not updated: ' + err.message;
+    }
+
+    gallery.addEventListener('click', function(e) {
+      const option = e.target.closest('.thumbnail-option');
+      if (!option) return;
+      send(`{{ url_for('set_thumbnail', uuid=property_id) }}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photo_url: option.dataset.url })
+      }).then(() => markSelected(option)).catch(fail);
+    });
+
+    uploadBtn.addEventListener('click', () => uploadInput.click());
+    uploadInput.addEventListener('change', function() {
+      if (!uploadInput.files.length) return;
+      const data = new FormData();
+      data.append('file', uploadInput.files[0]);
+      data.append('set_as_thumbnail', '1');
+      uploadInput.value = '';
+      send(`{{ url_for('upload_image', uuid=property_id) }}`, { method: 'POST', body: data })
+        .then(result => {
+          const option = document.createElement('button');
+          option.type = 'button';
+          option.className = 'thumbnail-option rounded-lg';
+          option.dataset.url = result.new_image_url;
+          option.setAttribute('aria-label', 'Use uploaded photo as thumbnail');
+          option.style.cssText = 'padding:0;overflow:hidden;border:3px solid transparent;';
+          const img = document.createElement('img');
+          img.src = result.new_image_url;
+          img.alt = '';
+          img.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;object-fit:cover;';
+          option.appendChild(img);
+          gallery.appendChild(option);
+          markSelected(option);
+        })
+        .catch(fail);
+    });
   });
 
   // Toast popup logic

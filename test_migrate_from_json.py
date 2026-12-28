@@ -37,6 +37,7 @@ def _make_config(base: Path) -> SimpleNamespace:
         tickets_file=base / "tickets.json",
         lead_capture_file=base / "pending_lead_captures.json",
         hidden_listings_file=base / "hidden_listings.json",
+        thumbnails_file=base / "property_thumbnails.json",
         sqlite_file=base / "test.sqlite3",
     )
 
@@ -88,6 +89,7 @@ class MigrateFromJsonTestCase(unittest.TestCase):
             "tickets": 1,
             "lead_captures": 1,
             "hidden_listings": 2,
+            "property_thumbnails": 0,
         })
         # Dry-run must not create the sqlite file.
         self.assertFalse(self.config.sqlite_file.exists())
@@ -132,6 +134,7 @@ class MigrateFromJsonTestCase(unittest.TestCase):
             "tickets": 0,
             "lead_captures": 0,
             "hidden_listings": 0,
+            "property_thumbnails": 0,
         })
         storage = SqlStorageService(self.config)
         self.assertEqual(storage.get_user_roles(), {})

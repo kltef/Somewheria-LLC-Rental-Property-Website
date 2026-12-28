@@ -712,6 +712,40 @@ class SqlStorageService:
                     (str(property_id),),
                 )
 
+    # ------------------------------------------------------ listing thumbnails
+
+    def get_thumbnail_choices(self) -> dict[str, str]:
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT property_id, photo_url FROM property_thumbnails"
+            ).fetchall()
+        return {
+            row["property_id"]: row["photo_url"]
+            for row in rows
+            if isinstance(row["photo_url"], str) and row["photo_url"]
+        }
+
+    def set_thumbnail_choice(self, property_id: str, photo_url: str) -> bool:
+        try:
+            with self.db.transaction() as conn:
+                if photo_url:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO property_thumbnails(property_id, photo_url) "
+                        "VALUES (?, ?)",
+                        (str(property_id), photo_url),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM property_thumbnails WHERE property_id = ?",
+                        (str(property_id),),
+                    )
+            return True
+        except Exception as exc:
+            self.logger.error(
+                "Failed to set thumbnail for %s in sqlite: %s", property_id, exc
+            )
+            return False
+
     # --------------------------------------------------------------- binaries
     #
     # Binary attachments (signed-contract PDFs at

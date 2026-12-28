@@ -179,7 +179,11 @@ def upload_image(uuid):
     actor_email = (get_current_user() or {}).get("email", "anonymous")
     try:
         relative_url = services.properties.upload_image(
-            uuid, uploaded_file, request.url_root, actor_email
+            uuid,
+            uploaded_file,
+            request.url_root,
+            actor_email,
+            set_as_thumbnail=request.form.get("set_as_thumbnail") == "1",
         )
     except UploadValidationError as exc:
         return jsonify(success=False, message=str(exc)), 400
@@ -198,6 +202,28 @@ def upload_image(uuid):
         )
         return jsonify(success=False, message="Upload failed."), 500
     return jsonify(success=True, new_image_url=relative_url)
+
+
+@admin_required
+def set_thumbnail(uuid):
+    services = get_services()
+    payload = request.get_json(silent=True)
+    photo_url = payload.get("photo_url") if isinstance(payload, dict) else None
+    if not isinstance(photo_url, str) or not photo_url:
+        return jsonify(success=False, message="No photo selected."), 400
+    actor_email = (get_current_user() or {}).get("email", "anonymous")
+    try:
+        services.properties.set_thumbnail(uuid, photo_url, actor_email)
+    except KeyError:
+        return jsonify(success=False, message="Property not found."), 404
+    except UploadValidationError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    except Exception as exc:
+        services.notifications.log_and_notify_error(
+            "Thumbnail Error", f"Failed to set thumbnail for {uuid}: {exc}"
+        )
+        return jsonify(success=False, message="Could not save the thumbnail."), 500
+    return jsonify(success=True)
 
 
 @admin_required
@@ -1535,6 +1561,7 @@ def register_admin_routes(app) -> None:
     app.add_url_rule("/edit-listing/<property_id>", endpoint="edit_listing", view_func=edit_listing)
     app.add_url_rule("/save-edit/<id>", endpoint="save_edit", view_func=save_edit, methods=["POST"])
     app.add_url_rule("/upload-image/<uuid>", endpoint="upload_image", view_func=upload_image, methods=["POST"])
+    app.add_url_rule("/set-thumbnail/<uuid>", endpoint="set_thumbnail", view_func=set_thumbnail, methods=["POST"])
     app.add_url_rule(
         "/image-edit-notify",
         endpoint="image_edit_notify",
