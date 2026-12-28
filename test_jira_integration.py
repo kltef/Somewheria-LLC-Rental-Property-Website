@@ -1,5 +1,6 @@
 """Tests for Phase 3 §6 — JIRA scaffold + webhook + CSRF exemption."""
 
+import offline_test_env  # noqa: F401  (must precede app imports)
 import datetime
 import json
 import os

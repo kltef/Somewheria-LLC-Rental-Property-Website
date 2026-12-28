@@ -13,6 +13,7 @@ flipping the flag republished every listing an admin had deactivated.
 
 from __future__ import annotations
 
+import offline_test_env  # noqa: F401  (must precede app imports)
 import json
 import sys
 import tempfile

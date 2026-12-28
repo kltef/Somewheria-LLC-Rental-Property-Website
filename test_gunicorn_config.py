@@ -11,6 +11,7 @@ documented default — same contract ``_int_env`` applies in
 
 from __future__ import annotations
 
+import offline_test_env  # noqa: F401  (must precede app imports)
 import os
 import runpy
 import unittest
