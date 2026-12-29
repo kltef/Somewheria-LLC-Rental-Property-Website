@@ -2718,6 +2718,84 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
         self.assertTrue(delete.call_args.args[0].endswith("/properties/prop-1/photos/photo1.jpg"))
         self.assertNotIn("https://example.com/photo1.jpg", service.get_property("prop-1")["photos"])
 
+    def test_delete_photo_clears_thumbnail_choice_for_deleted_photo(self):
+        self.seed_property()
+        service = self.services.properties
+        # The choice may name the photo by another host; it matches by file name.
+        choices = {"prop-1": "https://cdn.example.com/photo1.jpg"}
+        with patch("somewheria_app.services.properties.requests.delete") as delete, \
+                patch.object(service, "trigger_background_refresh"), \
+                patch.object(service.storage, "get_thumbnail_choices", return_value=choices), \
+                patch.object(service.storage, "set_thumbnail_choice", return_value=True) as set_choice:
+            delete.return_value.status_code = 200
+            service.delete_photo("prop-1", "https://example.com/photo1.jpg", "a@example.com")
+
+        set_choice.assert_called_once_with("prop-1", "")
+
+    def test_delete_photo_keeps_thumbnail_choice_for_other_photo(self):
+        self.seed_property()
+        service = self.services.properties
+        choices = {"prop-1": "https://example.com/photo2.jpg"}
+        with patch("somewheria_app.services.properties.requests.delete") as delete, \
+                patch.object(service, "trigger_background_refresh"), \
+                patch.object(service.storage, "get_thumbnail_choices", return_value=choices), \
+                patch.object(service.storage, "set_thumbnail_choice", return_value=True) as set_choice:
+            delete.return_value.status_code = 200
+            service.delete_photo("prop-1", "https://example.com/photo1.jpg", "a@example.com")
+
+        set_choice.assert_not_called()
+
+    def test_delete_photo_route_requires_admin(self):
+        self.seed_property()
+        with patch.object(self.services.properties, "delete_photo") as delete_photo:
+            response = self.client.post(
+                "/delete-photo/prop-1", json={"photo_url": "https://example.com/photo1.jpg"}
+            )
+
+        self.assertNotEqual(response.status_code, 200)
+        delete_photo.assert_not_called()
+
+    def test_delete_photo_route_rejects_missing_photo_url(self):
+        self.login_as("admin")
+        for payload in (None, {}, {"photo_url": ""}, {"photo_url": 42}, ["x"]):
+            with self.subTest(payload=payload), \
+                    patch.object(self.services.properties, "delete_photo") as delete_photo:
+                response = self.client.post("/delete-photo/prop-1", json=payload)
+
+                self.assertEqual(response.status_code, 400)
+                delete_photo.assert_not_called()
+
+    def test_delete_photo_route_maps_service_errors(self):
+        from somewheria_app.services.properties import UploadValidationError, UpstreamUnavailable
+
+        self.login_as("admin")
+        cases = [
+            (None, 200),
+            (KeyError("Property not found"), 404),
+            (UploadValidationError("That photo is not part of this listing."), 400),
+            (UpstreamUnavailable("down"), 502),
+        ]
+        for side_effect, expected in cases:
+            with self.subTest(side_effect=side_effect), \
+                    patch.object(self.services.properties, "delete_photo", side_effect=side_effect):
+                response = self.client.post(
+                    "/delete-photo/prop-1", json={"photo_url": "https://example.com/photo1.jpg"}
+                )
+
+                self.assertEqual(response.status_code, expected)
+                self.assertEqual(response.get_json()["success"], expected == 200)
+
+    def test_delete_photo_route_reports_unexpected_errors(self):
+        self.login_as("admin")
+        with patch.object(self.services.properties, "delete_photo", side_effect=RuntimeError("boom")), \
+                patch.object(self.services.notifications, "log_and_notify_error") as notify:
+            response = self.client.post(
+                "/delete-photo/prop-1", json={"photo_url": "https://example.com/photo1.jpg"}
+            )
+
+        self.assertEqual(response.status_code, 500)
+        notify.assert_called_once()
+
     def test_edit_listing_loads_existing_property_for_admin(self):
         self.login_as("admin")
         self.seed_property()

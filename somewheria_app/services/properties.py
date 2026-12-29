@@ -511,6 +511,13 @@ class PropertyService:
                     item["photos"] = [url for url in item.get("photos", []) if url != photo_url]
                     if item.get("thumbnail") == photo_url:
                         item["thumbnail"] = item["photos"][0] if item["photos"] else ""
+        # Drop the admin's thumbnail choice when it named the deleted photo.
+        # Choices are matched by file name, so a dangling one would silently
+        # pin whatever photo later reuses that name (a restore, a re-sync).
+        # Best effort, like delete_property: the photo is already gone.
+        chosen = self._thumbnail_choices().get(property_id)
+        if chosen and _photo_name(chosen) == _photo_name(photo_url):
+            self.storage.set_thumbnail_choice(property_id, "")
         self.trigger_background_refresh(actor_email, force=True)
         self.notifications.log_site_change(
             actor_email, "image_deleted", {"property_id": property_id, "image": photo_url}
