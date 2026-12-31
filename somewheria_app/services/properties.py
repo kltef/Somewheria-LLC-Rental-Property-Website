@@ -518,10 +518,38 @@ class PropertyService:
         chosen = self._thumbnail_choices().get(property_id)
         if chosen and _photo_name(chosen) == _photo_name(photo_url):
             self.storage.set_thumbnail_choice(property_id, "")
+        self._remove_local_photo_copy(property_id, unquote(_photo_name(photo_url)))
         self.trigger_background_refresh(actor_email, force=True)
         self.notifications.log_site_change(
             actor_email, "image_deleted", {"property_id": property_id, "image": photo_url}
         )
+
+    def _remove_local_photo_copy(self, property_id: str, name: str) -> None:
+        """Delete the ``static/uploads`` copy ``upload_image`` kept of a photo.
+
+        ``upload_image`` saves each processed photo locally (as the preview
+        and as a fallback URL) before sending it upstream under the same
+        file name, and nothing removed that copy. Deleting the photo
+        upstream therefore left it publicly served from ``/static/uploads/``
+        indefinitely, which defeats the point of deleting, say, a photo
+        that was uploaded by mistake. Only names of the exact shape
+        ``upload_image`` generates for this listing are touched, so a
+        crafted photo URL cannot reach any other file. Best effort: the
+        photo is already gone upstream.
+        """
+        if not re.fullmatch(
+            rf"{re.escape(property_id)}_[0-9a-f]{{16}}\.(?:{'|'.join(sorted(ALLOWED_IMAGE_EXTENSIONS))})",
+            name,
+        ):
+            return
+        path = self.config.upload_dir / name
+        try:
+            if self.storage is not None:
+                self.storage.delete_file(path)
+            elif path.exists():
+                os.unlink(path)
+        except OSError as exc:
+            self.logger.warning("Failed to remove local photo copy %s: %s", path, exc)
 
     def trigger_background_refresh(self, actor_email: str = "anonymous", *, force: bool = False) -> None:
         # ``force=True`` is for callers that have just mutated the upstream
