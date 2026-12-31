@@ -2745,6 +2745,47 @@ class ExpandedRouteCoverageTestCase(unittest.TestCase):
 
         set_choice.assert_not_called()
 
+    def _delete_photo_with_local_copy(self, local_name, photo_name, status_code=200):
+        service = self.services.properties
+        photo_url = f"https://bucket.example.com/prop-1/{photo_name}"
+        self.seed_property(photos=[photo_url, "https://example.com/photo2.jpg"])
+        local_path = service.config.upload_dir / local_name
+        local_path.write_bytes(b"jpeg")
+        self.addCleanup(lambda: local_path.unlink(missing_ok=True))
+        with patch("somewheria_app.services.properties.requests.delete") as delete, \
+                patch.object(service, "trigger_background_refresh"):
+            delete.return_value.status_code = status_code
+            delete.return_value.raise_for_status.side_effect = (
+                RuntimeError("upstream down") if status_code >= 500 else None
+            )
+            try:
+                service.delete_photo("prop-1", photo_url, "a@example.com")
+            except Exception:
+                pass
+        return local_path
+
+    def test_delete_photo_removes_local_upload_copy(self):
+        name = "prop-1_0123456789abcdef.jpg"
+        local_path = self._delete_photo_with_local_copy(name, name)
+        self.assertFalse(local_path.exists())
+
+    def test_delete_photo_removes_local_copy_when_already_gone_upstream(self):
+        name = "prop-1_0123456789abcdef.png"
+        local_path = self._delete_photo_with_local_copy(name, name, status_code=404)
+        self.assertFalse(local_path.exists())
+
+    def test_delete_photo_keeps_local_copy_when_upstream_fails(self):
+        name = "prop-1_0123456789abcdef.jpg"
+        local_path = self._delete_photo_with_local_copy(name, name, status_code=500)
+        self.assertTrue(local_path.exists())
+
+    def test_delete_photo_leaves_files_not_uploaded_for_this_listing(self):
+        # Another listing's upload and a non-generated name must survive.
+        for name in ("prop-2_0123456789abcdef.jpg", "prop-1_logo.jpg", "prop-1_0123456789abcdef.txt"):
+            with self.subTest(name=name):
+                local_path = self._delete_photo_with_local_copy(name, name)
+                self.assertTrue(local_path.exists())
+
     def test_delete_photo_route_requires_admin(self):
         self.seed_property()
         with patch.object(self.services.properties, "delete_photo") as delete_photo:
