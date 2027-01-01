@@ -1,6 +1,7 @@
 import base64
 import concurrent.futures
 import copy
+import glob
 import os
 import re
 import secrets
@@ -550,6 +551,27 @@ class PropertyService:
                 os.unlink(path)
         except OSError as exc:
             self.logger.warning("Failed to remove local photo copy %s: %s", path, exc)
+
+    def _remove_local_listing_photos(self, property_id: str) -> None:
+        """Delete every ``static/uploads`` copy ``upload_image`` kept for a listing.
+
+        ``delete_photo`` removes the local copy of the one photo it deletes,
+        but deleting the whole listing removed nothing, so every photo ever
+        uploaded for it stayed publicly served from ``/static/uploads/``
+        after the listing was gone. Each candidate goes through
+        ``_remove_local_photo_copy``, whose exact-shape name check keeps a
+        listing whose id is a prefix of another's (``prop`` vs
+        ``prop_x``) from touching the other listing's files. Best effort:
+        the listing is already gone upstream.
+        """
+        try:
+            candidates = sorted(self.config.upload_dir.glob(f"{glob.escape(property_id)}_*"))
+        except OSError as exc:
+            self.logger.warning("Failed to list local photos for %s: %s", property_id, exc)
+            return
+        for path in candidates:
+            if path.is_file():
+                self._remove_local_photo_copy(property_id, path.name)
 
     def trigger_background_refresh(self, actor_email: str = "anonymous", *, force: bool = False) -> None:
         # ``force=True`` is for callers that have just mutated the upstream
@@ -1428,6 +1450,7 @@ class PropertyService:
         if self.storage is not None:
             # Best effort: a leftover choice for a deleted listing is inert.
             self.storage.set_thumbnail_choice(property_id, "")
+        self._remove_local_listing_photos(property_id)
         self.notifications.log_site_change(actor_email, "property_deleted", {"property_id": property_id})
         self._safe_zillow_publish("publish_delete", property_id)
 

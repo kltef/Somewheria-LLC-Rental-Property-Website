@@ -1,6 +1,7 @@
 import offline_test_env  # noqa: F401  (must precede app imports)
 import datetime
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -2044,6 +2045,68 @@ class PropertyServiceTestCase(unittest.TestCase):
             "property_deleted",
             {"property_id": "prop-1"},
         )
+
+    def _local_upload_dir(self):
+        upload_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, upload_dir, ignore_errors=True)
+        self.service.config.upload_dir = upload_dir
+        return upload_dir
+
+    def test_delete_property_removes_local_photo_copies(self):
+        # upload_image keeps a static/uploads copy of every photo; deleting
+        # the listing must not leave them publicly served.
+        upload_dir = self._local_upload_dir()
+        own = [upload_dir / "prop-1_0123456789abcdef.jpg", upload_dir / "prop-1_fedcba9876543210.png"]
+        kept = [
+            upload_dir / "prop-2_0123456789abcdef.jpg",  # another listing
+            upload_dir / "prop-1_logo.jpg",  # not a generated name
+            upload_dir / "prop-1_0123456789abcdef.txt",  # not an image extension
+            upload_dir / "prop-1_0123456789abcdef_0123456789abcdef.jpg",  # listing "prop-1_0123456789abcdef"
+        ]
+        for path in own + kept:
+            path.write_bytes(b"img")
+        self.service.cache = [{"id": "prop-1"}]
+        response = Mock(status_code=204, text="")
+        with patch("somewheria_app.services.properties.requests.delete", return_value=response):
+            self.service.delete_property("prop-1", "admin@example.com")
+
+        for path in own:
+            self.assertFalse(path.exists(), path.name)
+        for path in kept:
+            self.assertTrue(path.exists(), path.name)
+
+    def test_delete_property_removes_local_photos_through_storage(self):
+        upload_dir = self._local_upload_dir()
+        photo = upload_dir / "prop-1_0123456789abcdef.jpg"
+        photo.write_bytes(b"img")
+        storage = Mock()
+        self.service.storage = storage
+        response = Mock(status_code=204, text="")
+        with patch("somewheria_app.services.properties.requests.delete", return_value=response):
+            self.service.delete_property("prop-1", "admin@example.com")
+
+        storage.delete_file.assert_called_once_with(photo)
+
+    def test_delete_property_keeps_local_photos_when_upstream_fails(self):
+        upload_dir = self._local_upload_dir()
+        photo = upload_dir / "prop-1_0123456789abcdef.jpg"
+        photo.write_bytes(b"img")
+        self.service.cache = [{"id": "prop-1"}]
+        response = Mock(status_code=500, text="boom")
+        with patch("somewheria_app.services.properties.requests.delete", return_value=response):
+            with self.assertRaises(RuntimeError):
+                self.service.delete_property("prop-1", "admin@example.com")
+
+        self.assertTrue(photo.exists())
+
+    def test_delete_property_tolerates_missing_upload_dir(self):
+        upload_dir = self._local_upload_dir()
+        self.service.config.upload_dir = upload_dir / "missing"
+        response = Mock(status_code=204, text="")
+        with patch("somewheria_app.services.properties.requests.delete", return_value=response):
+            self.service.delete_property("prop-1", "admin@example.com")
+
+        self.notifications.log_site_change.assert_called_once()
 
     def test_delete_property_raises_on_remote_error(self):
         self.service.cache = [{"id": "prop-1"}]
